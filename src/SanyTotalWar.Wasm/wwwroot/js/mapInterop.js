@@ -436,8 +436,8 @@
                     html = `<span class="pt-plate pt-mine">${PT_SVG.mine}</span>`;
                     size = 30; anchorY = 28;
                 } else {
-                    html = `<span class="pt-enemy" style="background:${p.color}"></span>`;
-                    size = 14; anchorY = 7;
+                    html = `<span class="pt-enemy" style="border-color:${p.color}"><i></i></span>`;
+                    size = 16; anchorY = 16;
                 }
                 const m = L.marker([p.lat, p.lng], {
                     interactive: false,

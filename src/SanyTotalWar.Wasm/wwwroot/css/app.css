@@ -1003,12 +1003,24 @@ html, body {
 .pt-done { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
 
 .pt-enemy {
-    display: block;
-    width: 8px;
-    height: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
     border-radius: 99px;
-    opacity: 0.8;
+    border: 2px solid #888;
+    background: transparent;
     box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+    opacity: 0.9;
+}
+.pt-enemy i {
+    display: block;
+    width: 5px;
+    height: 5px;
+    border-radius: 99px;
+    background: currentColor;
+    opacity: 0.9;
 }
 
 /* чужие точки: крошечные точки приглушённого цвета владельца */
