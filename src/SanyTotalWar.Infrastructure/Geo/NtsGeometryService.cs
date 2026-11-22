@@ -1,4 +1,4 @@
-namespace SanyTotalWar.Infrastructure.Geo;
+﻿namespace SanyTotalWar.Infrastructure.Geo;
 
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Simplify;
@@ -53,7 +53,7 @@ public sealed class NtsGeometryService : IGeometryService
         error = string.Empty;
         if (ring == null || ring.Count < 4)
         {
-            error = "РЎРѓР В»Р С‘РЎв‚¬Р С”Р С•Р С Р СР В°Р В»Р С• РЎвЂљР С•РЎвЂЎР ВµР С” Р С—Р ВµРЎвЂљР В»Р С‘";
+            error = "слишком мало точек петли";
             return false;
         }
 
@@ -63,14 +63,14 @@ public sealed class NtsGeometryService : IGeometryService
         if (!geometry.IsValid) geometry = geometry.Buffer(0);
         if (geometry.IsEmpty)
         {
-            error = "Р С—Р ВµРЎвЂљР В»РЎРЏ РЎРѓР В°Р СР С•Р С—Р ВµРЎР‚Р ВµРЎРѓР ВµР С”Р В°Р ВµРЎвЂљРЎРѓРЎРЏ";
+            error = "петля самопересекается";
             return false;
         }
 
         var half = Polygons(geometry).OrderByDescending(p => p.Area).First();
         if (half.Area < minAreaM2)
         {
-            error = $"РЎРѓР В»Р С‘РЎв‚¬Р С”Р С•Р С Р СР В°Р В»Р В° Р С—Р ВµРЎвЂљР В»РЎРЏ ({half.Area:0} Р СР’Р†, Р Р…РЎС“Р В¶Р Р…Р С• РІвЂ°Тђ {minAreaM2:0} Р СР’Р†) РІР‚вЂќ Р С•Р В±Р Р†Р ВµР Т‘Р С‘РЎвЂљР Вµ РЎС“РЎвЂЎР В°РЎРѓРЎвЂљР С•Р С” Р С—Р С•РЎв‚¬Р С‘РЎР‚Р Вµ";
+            error = $"слишком мала петля ({half.Area:0} м², нужно ≥ {minAreaM2:0} м²) — обведите участок пошире";
             return false;
         }
 
@@ -78,8 +78,8 @@ public sealed class NtsGeometryService : IGeometryService
         return true;
     }
 
-    /// <summary>Р СџР ВµРЎвЂљР В»РЎРЏ Р С‘Р В· РЎРѓР В°Р СР С•Р С—Р ВµРЎР‚Р ВµРЎРѓР ВµРЎвЂЎР ВµР Р…Р С‘РЎРЏ Р СР В°РЎР‚РЎв‚¬РЎР‚РЎС“РЎвЂљР В°: Polygonizer Р Р†РЎвЂ№Р Т‘Р ВµР В»РЎРЏР ВµРЎвЂљ
-    /// Р В·Р В°Р СР С”Р Р…РЎС“РЎвЂљРЎС“РЎР‹ Р С•Р В±Р В»Р В°РЎРѓРЎвЂљРЎРЉ Netherlands Р СР ВµР В¶Р Т‘РЎС“ РЎвЂљР С•РЎвЂЎР С”Р В°Р СР С‘ Р С—Р ВµРЎР‚Р ВµРЎРѓР ВµРЎвЂЎР ВµР Р…Р С‘РЎРЏ РЎРѓР В»Р ВµР Т‘Р В°.</summary>
+    /// <summary>Извлекает петлю из самопересекающегося маршрута: Polygonizer выделяет
+    /// замкнутую область между точками пересечения следа.</summary>
     public bool TryExtractLoop(IReadOnlyList<GeoPoint> track, out GeoShape? loop)
     {
         loop = null;
@@ -92,7 +92,7 @@ public sealed class NtsGeometryService : IGeometryService
         {
             line = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(
                 new LineString(coords), new LineString(coords),
-                NetTopologySuite.Operation.Overlay.SpatialFunction.Union); // РЎРѓР В°Р СР С•Р Р…Р С•Р Т‘Р С‘Р Р…Р С– Р В±Р ВµР В· TopologyException
+                NetTopologySuite.Operation.Overlay.SpatialFunction.Union); // самонодинг без TopologyException
         }
         catch (Exception)
         {
