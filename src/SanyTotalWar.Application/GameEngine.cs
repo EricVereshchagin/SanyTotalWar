@@ -305,10 +305,14 @@ public sealed class GameEngine
         // 3) войны по зонам-претензиям
         foreach (var claim in claims)
         {
-            var activeWar = world.ActiveWars.FirstOrDefault(w => w.ContextTerritoryId == claim.Terr.Id);
-            if (activeWar != null)
+            // несколько войн против одной земли разрешены — если новая зона
+            // пересекается с уже идущей на том же контексте, это вступление (UC-07)
+            var overlapping = world.ActiveWars.FirstOrDefault(w =>
+                w.ContextTerritoryId == claim.Terr.Id &&
+                _geo.OverlapOrTouch(ShapesOf(w.ZoneParts), claim.Zone));
+            if (overlapping != null)
             {
-                if (!activeWar.IsParticipant(player.Id)) JoinWar(player, activeWar, events);
+                if (!overlapping.IsParticipant(player.Id)) JoinWar(player, overlapping, events);
                 continue;
             }
             StartWar(player, claim.Terr, claim.Zone, claim.ZoneKm2, events);

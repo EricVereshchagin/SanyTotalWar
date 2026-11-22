@@ -420,25 +420,28 @@
             gWars.addLayer(zone);
 
             for (const p of (w.points || [])) {
-                // UC-10.5: у каждого свой набор — свои горят фосфором, посещённые в цвет владельца
-                let cls, style;
+                // UC-10.5: у каждого свой набор — свои заметные, чужие приглушены
+                let cls, style, size;
                 if (p.visited) {
                     cls = 'ctrl-point owned';
-                    style = `border-color:${p.color};background:${p.color}55`;
+                    style = `border-color:${p.color};background:${p.color}66`;
+                    size = 16;
                 } else if (p.mine) {
                     cls = 'ctrl-point mine-free';
-                    style = 'border-color:#c6f24e;background:rgba(198,242,78,.25)';
+                    style = '';
+                    size = 26;
                 } else {
                     cls = 'ctrl-point free muted';
-                    style = 'opacity:.45';
+                    style = `border-color:${p.color}`;
+                    size = 10;
                 }
                 const m = L.marker([p.lat, p.lng], {
                     interactive: false,
                     icon: L.divIcon({
                         className: 'ctrl-wrap',
                         html: `<div class="${cls}" style="${style}"></div>`,
-                        iconSize: [18, 18],
-                        iconAnchor: [9, 9]
+                        iconSize: [size, size],
+                        iconAnchor: [size / 2, size / 2]
                     })
                 });
                 gPoints.addLayer(m);
