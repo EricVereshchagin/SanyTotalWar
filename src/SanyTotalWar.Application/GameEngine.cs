@@ -246,23 +246,16 @@ public sealed class GameEngine
     {
         var world = W;
 
-        foreach (var territory in world.Territories.Where(t => t.OwnerId != player.Id).ToList())
-        {
-            var parts = PartsAsShapes(territory);
-            var zone = _geo.Intersection(loop, parts);
-            var zoneKm2 = _geo.AreaKm2(zone);
-            if (zoneKm2 * 1e6 < MinZoneAreaM2) continue;
+        // 1) зоны-претензии на чужие земли (войны решаются ПОСЛЕ оформления своего участка,
+        //    чтобы у первого захвата сразу была собственная земля как источник)
+        var claims = world.Territories
+            .Where(t => t.OwnerId != player.Id)
+            .Select(t => new { Terr = t, Zone = _geo.Intersection(loop, PartsAsShapes(t)) })
+            .Select(x => new { x.Terr, x.Zone, ZoneKm2 = _geo.AreaKm2(x.Zone) })
+            .Where(x => x.ZoneKm2 * 1e6 >= MinZoneAreaM2)
+            .ToList();
 
-            var activeWar = world.ActiveWars.FirstOrDefault(w => w.ContextTerritoryId == territory.Id);
-            if (activeWar != null)
-            {
-                if (!activeWar.IsParticipant(player.Id)) JoinWar(player, activeWar, events);
-                continue;
-            }
-
-            StartWar(player, territory, zone, zoneKm2, events);
-        }
-
+        // 2) свой участок: новая земля или объединение (UC-01/UC-04)
         var otherLand = world.Territories
             .Where(t => t.OwnerId != player.Id)
             .SelectMany(PartsAsShapes)
@@ -272,7 +265,6 @@ public sealed class GameEngine
             .Where(s => _geo.AreaKm2(new[] { s }) * 1e6 >= MinLoopAreaM2)
             .ToList();
         var freeKm2 = _geo.AreaKm2(free);
-        if (freeKm2 * 1e6 < MinPieceAreaM2) return;
 
         var owned = world.TerritoriesOf(player.Id).ToList();
         var touched = owned
@@ -280,16 +272,19 @@ public sealed class GameEngine
             .ToList();
         if (touched.Count == 0)
         {
-            var t = new Territory
+            if (freeKm2 * 1e6 >= MinPieceAreaM2)
             {
-                OwnerId = player.Id,
-                Name = world.NextTerritoryName("Сектор"),
-                Parts = ToParts(free),
-                CreatedAtGameTime = world.GameNow,
-            };
-            world.Territories.Add(t);
-            world.Log("capture", $"UC-01 · Захвачено {freeKm2:0.00} км² — новая территория «{t.Name}» (лимит {ArmyLimitOf(t)})");
-            events.Add(new EngineEvent("capture", $"Новая территория «{t.Name}»: {freeKm2:0.00} км²"));
+                var t = new Territory
+                {
+                    OwnerId = player.Id,
+                    Name = world.NextTerritoryName("Сектор"),
+                    Parts = ToParts(free),
+                    CreatedAtGameTime = world.GameNow,
+                };
+                world.Territories.Add(t);
+                world.Log("capture", $"UC-01 · Захвачено {freeKm2:0.00} км² — новая территория «{t.Name}» (лимит {ArmyLimitOf(t)})");
+                events.Add(new EngineEvent("capture", $"Новая территория «{t.Name}»: {freeKm2:0.00} км²"));
+            }
         }
         else
         {
@@ -305,6 +300,18 @@ public sealed class GameEngine
             world.Log("capture", $"UC-04 · Объединение в «{target.Name}»: {newArea:0.00} км², армия {target.Army}, лимит {ArmyLimitOf(target)}");
             events.Add(new EngineEvent("capture", $"Территории объединены: {newArea:0.00} км² (лимит {ArmyLimitOf(target)})"));
         }
+
+        // 3) войны по зонам-претензиям
+        foreach (var claim in claims)
+        {
+            var activeWar = world.ActiveWars.FirstOrDefault(w => w.ContextTerritoryId == claim.Terr.Id);
+            if (activeWar != null)
+            {
+                if (!activeWar.IsParticipant(player.Id)) JoinWar(player, activeWar, events);
+                continue;
+            }
+            StartWar(player, claim.Terr, claim.Zone, claim.ZoneKm2, events);
+        }
     }
 
     // --------------------------------------------------------------- UC-06/07: войны
@@ -314,15 +321,19 @@ public sealed class GameEngine
         var world = W;
         var defTotal = defender.Army;
         var defMob = WarPolicy.DefenderMobilization(defender.Army, zoneKm2, AreaKm2(defender));
-        var source = PickCommitSource(attacker.Id, zone);
+        // война объявляется так же с нулевым штабом: претензия не зависит от армии;
+        // войска добираются ходьбой и подкреплениями (UC-08)
+        var source = PickCommitSource(attacker.Id, zone, includeEmptySource: true);
         if (source is null)
         {
-            events.Add(new EngineEvent("warn", "Нет войск для атаки — война не началась"));
+            events.Add(new EngineEvent("warn", "Нет своей земли рядом с зоной — война не началась"));
             return;
         }
 
         var atkTotal = source.Army;
-        var atkMob = Math.Max(1, Math.Min(source.Army, (int)Math.Floor(source.Army * WarPolicy.AttackerCommitShare)));
+        var atkMob = source.Army <= 0
+            ? 0
+            : Math.Max(1, Math.Min(source.Army, (int)Math.Floor(source.Army * WarPolicy.AttackerCommitShare)));
         source.Army -= atkMob;
         defender.Army -= defMob;
 
@@ -346,6 +357,10 @@ public sealed class GameEngine
         world.Log("war", $"UC-06 · {war.Name}: {attacker.Name} вторгается на земли {world.PlayerById(defender.OwnerId)?.Name}. " +
                          $"Зона {zoneKm2:0.00} км². В войну ушли {atkMob} из {atkTotal} атакующих и {defMob} из {defTotal} обороняющихся; остальная армия остаётся вне войны");
         events.Add(new EngineEvent("war", $"ВОЙНА! {war.Name}: зона {zoneKm2:0.00} км², ваши войска в зоне: {atkMob}"));
+        if (atkMob == 0)
+        {
+            events.Add(new EngineEvent("warn", "Ты вошёл в войну без войск — беги в зону и подкрепляйся (UC-08)"));
+        }
     }
 
     private void JoinWar(Player joiner, War war, List<EngineEvent> events)
@@ -827,9 +842,11 @@ public sealed class GameEngine
             .FirstOrDefault();
     }
 
-    private Territory? PickCommitSource(Guid playerId, List<GeoShape> zone)
+    private Territory? PickCommitSource(Guid playerId, List<GeoShape> zone, bool includeEmptySource = false)
     {
-        var owned = W.TerritoriesOf(playerId).Where(t => t.Army > 0).ToList();
+        var owned = W.TerritoriesOf(playerId)
+            .Where(t => includeEmptySource || t.Army > 0)
+            .ToList();
         var adjacent = owned
             .Where(t => _geo.DistanceMeters(PartsAsShapes(t), zone) <= WarPolicy.AdjacentReinforceRangeM)
             .OrderByDescending(ArmyLimitOf)
