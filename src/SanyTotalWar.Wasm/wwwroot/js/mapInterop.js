@@ -420,8 +420,18 @@
             gWars.addLayer(zone);
 
             for (const p of (w.points || [])) {
-                const cls = p.by ? 'ctrl-point owned' : 'ctrl-point free';
-                const style = p.by ? `border-color:${p.color};background:${p.color}33` : '';
+                // UC-10.5: у каждого свой набор — свои горят фосфором, посещённые в цвет владельца
+                let cls, style;
+                if (p.visited) {
+                    cls = 'ctrl-point owned';
+                    style = `border-color:${p.color};background:${p.color}55`;
+                } else if (p.mine) {
+                    cls = 'ctrl-point mine-free';
+                    style = 'border-color:#c6f24e;background:rgba(198,242,78,.25)';
+                } else {
+                    cls = 'ctrl-point free muted';
+                    style = 'opacity:.45';
+                }
                 const m = L.marker([p.lat, p.lng], {
                     interactive: false,
                     icon: L.divIcon({

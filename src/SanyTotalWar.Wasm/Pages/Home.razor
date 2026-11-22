@@ -340,7 +340,7 @@
                 foreach (var s in w.Sides)
                 {
                     var possible = Math.Max(1, w.PointsPerCycle * Math.Max(1, w.CyclesGenerated));
-                    var myPts = w.Points.Count(p => p.CapturedBy == s.PlayerId);
+                    var myPts = s.Score;
                     var all = w.Sides.Sum(x => x.Mobilized);
                     var (h, sc, c) = ControlPolicy.Score(myPts, possible, s.Mobilized, all);
                     var p = world.PlayerById(s.PlayerId);
@@ -355,7 +355,7 @@
                     : (int)Math.Max(0, (w.LastJoinAtGameTime + WarPolicy.JoinRestart - world.GameNow).TotalMinutes);
                 wars.Add(new WarVm(
                     w.Id, w.ContextTerritoryId, w.Name, w.ZoneAreaKm2, sides, minutesLeft,
-                    w.Points.Count(p => p.CapturedBy == meId),
+                    w.Points.Count(p => p.OwnerSidePlayerId == meId && p.Visited),
                     w.PointsPerCycle * Math.Max(1, w.CyclesGenerated),
                     mySide is not null, mySide?.Mobilized ?? 0,
                     w.Ended, w.WinnerId is null ? null : world.PlayerById(w.WinnerId.Value)?.Name, w.EndReason));
@@ -439,8 +439,9 @@
             {
                 lat = p.Position.Lat,
                 lng = p.Position.Lng,
-                by = p.CapturedBy,
-                color = p.CapturedBy is null ? null : colors.GetValueOrDefault(p.CapturedBy.Value, "#999")
+                mine = p.OwnerSidePlayerId == vm.MyId,
+                color = colors.GetValueOrDefault(p.OwnerSidePlayerId, "#999"),
+                visited = p.Visited
             }).ToList()
         }).ToList();
 

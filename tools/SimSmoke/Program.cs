@@ -21,7 +21,7 @@ void Dump(string title)
     foreach (var t in world.Territories)
         Console.WriteLine($"  [{world.PlayerById(t.OwnerId)!.Name,-16}] {t.Name,-22} area={engine.AreaKm2(t):0.000} km2 army={t.Army}/{engine.ArmyLimitOf(t)} bld={string.Join(',', t.Buildings.Select(b => b.Type))}");
     foreach (var w in world.Wars)
-        Console.WriteLine($"  WAR {w.Name}{(w.Ended ? " (ENDED: " + w.EndReason + ")" : "")} zone={w.ZoneAreaKm2:0.000} km2 sides=[{string.Join("; ", w.Sides.Select(s => $"{world.PlayerById(s.PlayerId)!.Name}:{s.Mobilized}"))}] pts={w.Points.Count(x => x.CapturedBy != null)}/{w.Points.Count}");
+        Console.WriteLine($"  WAR {w.Name}{(w.Ended ? " (ENDED: " + w.EndReason + ")" : "")} zone={w.ZoneAreaKm2:0.000} km2 sides=[{string.Join("; ", w.Sides.Select(s => $"{world.PlayerById(s.PlayerId)!.Name}:{s.Mobilized}"))}] pts={w.Points.Count(x => x.Visited)}/{w.Points.Count}");
 }
 
 static GeoPoint Shift(GeoPoint p, double dx, double dy) => GeoSketch.OffsetM(p, dx, dy);
@@ -147,12 +147,12 @@ Dump("war started");
 // UC-10.5: игрок берёт точки — идём через зону войны
 Console.WriteLine("\n== UC-10.5 points ==");
 var war = world.ActiveWars.First();
-foreach (var pt in war.Points.Where(p => p.CapturedBy == null).ToList())
+foreach (var pt in war.Points.Where(p => p.OwnerSidePlayerId == meId && !p.Visited).ToList())
 {
     var walk = new List<GeoPoint> { GeoSketch.OffsetM(pt.Position, -30, 0), GeoSketch.OffsetM(pt.Position, 40, -5) };
     Report(meId, engine.AddTrack(meId, walk));
 }
-Console.WriteLine($"   captured by me: {war.Points.Count(p => p.CapturedBy == meId)}/{war.Points.Count}");
+Console.WriteLine($"   visited by me: {war.Points.Count(p => p.OwnerSidePlayerId == meId && p.Visited)}/{war.Points.Count(p => p.OwnerSidePlayerId == meId)} (score {war.SideOf(meId)!.Score})");
 
 // UC-07: третий игрок вступает в войну петлёй поверх зоны
 Console.WriteLine("\n== UC-07 third side joins ==");

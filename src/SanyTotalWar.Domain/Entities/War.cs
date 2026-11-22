@@ -8,14 +8,24 @@ public sealed class WarSide
     public int Mobilized { get; set; }
     public Guid SourceTerritoryId { get; set; }
     public bool Eliminated { get; set; }
+
+    /// <summary>UC-10.5: личные очки — посещение своих точек.</summary>
+    public int Score { get; set; }
 }
 
 public sealed class WarPoint
 {
     public Guid Id { get; init; } = Guid.NewGuid();
+
+    /// <summary>Чей набор: точку может посетить только её владелец.</summary>
+    public Guid OwnerSidePlayerId { get; init; }
+
     public GeoPoint Position { get; init; }
     public int Cycle { get; init; }
-    public Guid? CapturedBy { get; set; }
+    public DateTime SpawnedAtGameTime { get; init; }
+
+    /// <summary>true — очко засчитано (+1), маркер остаётся до конца волны.</summary>
+    public bool Visited { get; set; }
 }
 
 public sealed class War

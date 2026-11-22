@@ -226,18 +226,19 @@ public sealed class GameEngine
         foreach (var war in world.ActiveWars.Where(w => w.IsParticipant(playerId)).ToList())
         {
             var taken = 0;
-            foreach (var p in war.Points.Where(p => p.CapturedBy != playerId))
+            foreach (var p in war.Points.Where(p => p.OwnerSidePlayerId == playerId && !p.Visited).ToList())
             {
                 foreach (var tp in points)
                 {
                     if (GeoMath.ApproxDistanceM(p.Position, tp) > PointCaptureRadiusM) continue;
-                    p.CapturedBy = playerId;
+                    p.Visited = true;
+                    war.SideOf(playerId)!.Score++;
                     taken++;
                     break;
                 }
             }
             if (taken == 0) continue;
-            world.Log("war", $"UC-10.5 · {war.Name}: {world.PlayerById(playerId)?.Name} берёт {taken} очк(о/а) контроля");
+            world.Log("war", $"UC-10.5 · {war.Name}: {world.PlayerById(playerId)?.Name} посещает {taken} своих точек (+{taken} очк.)");
             events.Add(new EngineEvent("war", $"Очки контроля +{taken} ({war.Name})"));
         }
     }
@@ -556,6 +557,11 @@ public sealed class GameEngine
                 war.NextCycleAtGameTime += WarPolicy.CyclePeriod;
             }
 
+            // UC-10.5: непосещённые точки сгорают через 12 ч игровых
+            var burned = war.Points.RemoveAll(p => !p.Visited && world.GameNow - p.SpawnedAtGameTime > TimeSpan.FromHours(12));
+            if (burned > 0)
+                world.Log("war", $"UC-10.5 · {war.Name}: сгорело {burned} непосещённых точек (12 ч)");
+
             var active = war.Sides.Where(s => s.Mobilized > 0).ToList();
             if (war.Sides.Count >= 2 && active.Count <= 1)
             {
@@ -619,11 +625,27 @@ public sealed class GameEngine
     private void GeneratePoints(War war)
     {
         var world = W;
+        var sides = war.Sides.ToList();
+        if (sides.Count == 0) return;
+
         war.CyclesGenerated++;
-        var samples = _geo.PerimeterSample(ShapesOf(war.ZoneParts), war.PointsPerCycle, _rng);
-        foreach (var pos in samples)
-            war.Points.Add(new WarPoint { Position = pos, Cycle = war.CyclesGenerated });
-        world.Log("war", $"UC-10.5 · {war.Name}: волна {war.CyclesGenerated} — {war.PointsPerCycle} точек контроля на периметре зоны");
+        // UC-10.5: у каждой стороны свой набор точек на волну
+        var samples = _geo.PerimeterSample(ShapesOf(war.ZoneParts), war.PointsPerCycle * sides.Count, _rng);
+        var idx = 0;
+        foreach (var side in sides)
+        {
+            for (var i = 0; i < war.PointsPerCycle && idx < samples.Count; i++, idx++)
+            {
+                war.Points.Add(new WarPoint
+                {
+                    OwnerSidePlayerId = side.PlayerId,
+                    Position = samples[idx],
+                    Cycle = war.CyclesGenerated,
+                    SpawnedAtGameTime = world.GameNow,
+                });
+            }
+        }
+        world.Log("war", $"UC-10.5 · {war.Name}: волна {war.CyclesGenerated} — {war.PointsPerCycle} точек у каждого ({sides.Count} стороны), сгорают через 12 ч");
     }
 
     private void EndWar(War war, Guid? winnerId, string reason, List<EngineEvent>? events)
@@ -783,9 +805,13 @@ public sealed class GameEngine
     {
         lock (W.Gate)
         {
-            var free = war.Points.Where(p => p.CapturedBy != playerId).ToList();
-            var n = Math.Min(Math.Max(count, 0), free.Count);
-            for (var i = 0; i < n; i++) free[i].CapturedBy = playerId;
+            var mine = war.Points.Where(p => p.OwnerSidePlayerId == playerId && !p.Visited).ToList();
+            var n = Math.Min(Math.Max(count, 0), mine.Count);
+            for (var i = 0; i < n; i++)
+            {
+                mine[i].Visited = true;
+                war.SideOf(playerId)!.Score++;
+            }
             W.Bump();
         }
     }
@@ -882,7 +908,7 @@ public sealed class GameEngine
     private (double H, double S, double C) SideScore(War war, WarSide side)
     {
         var possible = Math.Max(1, war.PointsPerCycle * Math.Max(1, war.CyclesGenerated));
-        var myPts = war.Points.Count(p => p.CapturedBy == side.PlayerId);
+        var myPts = side.Score; // UC-10.5: личные посещённые точки
         var all = war.Sides.Sum(s => s.Mobilized);
         return ControlPolicy.Score(myPts, possible, side.Mobilized, all);
     }
