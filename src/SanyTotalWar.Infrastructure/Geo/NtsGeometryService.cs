@@ -53,7 +53,7 @@ public sealed class NtsGeometryService : IGeometryService
         error = string.Empty;
         if (ring == null || ring.Count < 4)
         {
-            error = "слишком мало точек петли";
+            error = "РЎРѓР В»Р С‘РЎв‚¬Р С”Р С•Р С Р СР В°Р В»Р С• РЎвЂљР С•РЎвЂЎР ВµР С” Р С—Р ВµРЎвЂљР В»Р С‘";
             return false;
         }
 
@@ -63,14 +63,14 @@ public sealed class NtsGeometryService : IGeometryService
         if (!geometry.IsValid) geometry = geometry.Buffer(0);
         if (geometry.IsEmpty)
         {
-            error = "петля самопересекается";
+            error = "Р С—Р ВµРЎвЂљР В»РЎРЏ РЎРѓР В°Р СР С•Р С—Р ВµРЎР‚Р ВµРЎРѓР ВµР С”Р В°Р ВµРЎвЂљРЎРѓРЎРЏ";
             return false;
         }
 
         var half = Polygons(geometry).OrderByDescending(p => p.Area).First();
         if (half.Area < minAreaM2)
         {
-            error = $"слишком мала петля ({half.Area:0} м², нужно ≥ {minAreaM2:0} м²) — обведите участок пошире";
+            error = $"РЎРѓР В»Р С‘РЎв‚¬Р С”Р С•Р С Р СР В°Р В»Р В° Р С—Р ВµРЎвЂљР В»РЎРЏ ({half.Area:0} Р СР’Р†, Р Р…РЎС“Р В¶Р Р…Р С• РІвЂ°Тђ {minAreaM2:0} Р СР’Р†) РІР‚вЂќ Р С•Р В±Р Р†Р ВµР Т‘Р С‘РЎвЂљР Вµ РЎС“РЎвЂЎР В°РЎРѓРЎвЂљР С•Р С” Р С—Р С•РЎв‚¬Р С‘РЎР‚Р Вµ";
             return false;
         }
 
@@ -78,8 +78,8 @@ public sealed class NtsGeometryService : IGeometryService
         return true;
     }
 
-    /// <summary>Петля из самопересечения маршрута: Polygonizer выделяет
-    /// замкнутую область Netherlands между точками пересечения следа.</summary>
+    /// <summary>Р СџР ВµРЎвЂљР В»РЎРЏ Р С‘Р В· РЎРѓР В°Р СР С•Р С—Р ВµРЎР‚Р ВµРЎРѓР ВµРЎвЂЎР ВµР Р…Р С‘РЎРЏ Р СР В°РЎР‚РЎв‚¬РЎР‚РЎС“РЎвЂљР В°: Polygonizer Р Р†РЎвЂ№Р Т‘Р ВµР В»РЎРЏР ВµРЎвЂљ
+    /// Р В·Р В°Р СР С”Р Р…РЎС“РЎвЂљРЎС“РЎР‹ Р С•Р В±Р В»Р В°РЎРѓРЎвЂљРЎРЉ Netherlands Р СР ВµР В¶Р Т‘РЎС“ РЎвЂљР С•РЎвЂЎР С”Р В°Р СР С‘ Р С—Р ВµРЎР‚Р ВµРЎРѓР ВµРЎвЂЎР ВµР Р…Р С‘РЎРЏ РЎРѓР В»Р ВµР Т‘Р В°.</summary>
     public bool TryExtractLoop(IReadOnlyList<GeoPoint> track, out GeoShape? loop)
     {
         loop = null;
@@ -90,7 +90,9 @@ public sealed class NtsGeometryService : IGeometryService
         Geometry line;
         try
         {
-            line = new LineString(coords).Union(new LineString(coords)); // самонодинг
+            line = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(
+                new LineString(coords), new LineString(coords),
+                NetTopologySuite.Operation.Overlay.SpatialFunction.Union); // РЎРѓР В°Р СР С•Р Р…Р С•Р Т‘Р С‘Р Р…Р С– Р В±Р ВµР В· TopologyException
         }
         catch (Exception)
         {
@@ -140,7 +142,7 @@ public sealed class NtsGeometryService : IGeometryService
         foreach (var s in list)
         {
             var g = ToPolygon(s, proj);
-            acc = acc is null ? g : acc.Union(g);
+            acc = acc is null ? g : Robust(acc, g, NetTopologySuite.Operation.OverlayNG.OverlayNG.UNION);
         }
         return Clean(acc!, proj);
     }
@@ -154,7 +156,7 @@ public sealed class NtsGeometryService : IGeometryService
         var proj = ProjOfShapes(src.Concat(sub));
         var a = ToMulti(src, proj);
         var b = ToMulti(sub, proj);
-        return Clean(a.Difference(b), proj);
+        return Clean(Robust(a, b, NetTopologySuite.Operation.OverlayNG.OverlayNG.DIFFERENCE), proj);
     }
 
     public List<GeoShape> Intersection(GeoShape source, IEnumerable<GeoShape> others)
@@ -164,7 +166,7 @@ public sealed class NtsGeometryService : IGeometryService
         var proj = ProjOfShapes(other.Append(source));
         var a = ToPolygon(source, proj);
         var b = ToMulti(other, proj);
-        return Clean(a.Intersection(b), proj);
+        return Clean(Robust(a, b, NetTopologySuite.Operation.OverlayNG.OverlayNG.INTERSECTION), proj);
     }
 
     public bool OverlapOrTouch(IEnumerable<GeoShape> a, IEnumerable<GeoShape> b)
@@ -175,7 +177,9 @@ public sealed class NtsGeometryService : IGeometryService
         var proj = ProjOfShapes(la.Concat(lb));
         var ga = ToMulti(la, proj);
         var gb = ToMulti(lb, proj);
-        return ga.Intersects(gb);
+        var ix = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(
+            ga, gb, NetTopologySuite.Operation.Overlay.SpatialFunction.Intersection);
+        return ix is not null && !ix.IsEmpty;
     }
 
     public double DistanceMeters(IEnumerable<GeoShape> a, IEnumerable<GeoShape> b)
@@ -195,10 +199,14 @@ public sealed class NtsGeometryService : IGeometryService
         if (list.Count == 0) return false;
         var proj = ProjOfShapes(list);
         var pt = new Point(proj.X(point.Lng), proj.Y(point.Lat));
-        foreach (var s in list)
+        foreach (var shape in list)
         {
-            var g = ToPolygon(s, proj);
-            if (!g.IsEmpty && g.Covers(pt)) return true;
+            var g = ToPolygon(shape, proj);
+            if (g.IsEmpty) continue;
+            // robust intersection вместо Relate (side location conflict)
+            var ix = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(
+                g, pt, NetTopologySuite.Operation.Overlay.SpatialFunction.Intersection);
+            if (ix is not null && !ix.IsEmpty) return true;
         }
         return false;
     }
@@ -238,7 +246,8 @@ public sealed class NtsGeometryService : IGeometryService
                 var proj = ProjOfShapes(group.Append(s));
                 var ga = ToMulti(group, proj);
                 var gb = ToPolygon(s, proj);
-                if (ga.Intersects(gb))
+                var ix = NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(ga, gb, NetTopologySuite.Operation.Overlay.SpatialFunction.Intersection);
+                if (ix is not null && !ix.IsEmpty)
                 {
                     merged.AddRange(group);
                     groups.Remove(group);
@@ -251,6 +260,25 @@ public sealed class NtsGeometryService : IGeometryService
     }
 
     // ------------------------------------------------------------ internal
+
+    /// <summary>Надёжный оверлей OverlayNGRobust: не бросает TopologyException на грязных данных.</summary>
+    private static Geometry Robust(Geometry a, Geometry b, NetTopologySuite.Operation.Overlay.SpatialFunction op)
+    {
+        try
+        {
+            return NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(a, b, op);
+        }
+        catch (Exception)
+        {
+            var ba = a.Buffer(0);
+            var bb = b.Buffer(0);
+            try { return NetTopologySuite.Operation.OverlayNG.OverlayNGRobust.Overlay(ba, bb, op); }
+            catch (Exception)
+            {
+                return op == NetTopologySuite.Operation.Overlay.SpatialFunction.Difference ? bb : ba;
+            }
+        }
+    }
 
     private static double Area(Geometry g) =>
         Polygons(g).Sum(p => p.Area);
