@@ -45,6 +45,13 @@
     let seenWars = new Set();      // id активных войн
     let lastWarCenters = new Map();// id -> [lat,lng]
 
+    // UC-10.5: иконки точек — своя цель, посещённая, чужая
+    const PT_SVG = {
+        mine: "<svg viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'><path d='M12 2.2l3 6.2 6.8.7-5 4.5 1.4 6.7L12 16.9l-6.2 3.2 1.4-6.7-5-4.5 6.8-.7z' fill='currentColor'/></svg>",
+        done: "<svg viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'><path d='M20.5 6.5 9.6 17.4l-6-6 1.8-1.8 4.2 4.2L18.7 4.7z' fill='currentColor'/></svg>",
+        dot: "<svg viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'><circle cx='12' cy='12' r='5' fill='currentColor'/></svg>"
+    };
+
     const PHOS = '#c6f24e', WAR = '#ff5a4e';
     const BLD_GLYPHS = { 'c': ['В', '#c6f24e'], 'f': ['К', '#ff5a4e'], 'a': ['А', '#5bd4e6'], 'b': ['Б', '#5fc98d'] };
 
@@ -420,28 +427,25 @@
             gWars.addLayer(zone);
 
             for (const p of (w.points || [])) {
-                // UC-10.5: у каждого свой набор — свои заметные, чужие приглушены
-                let cls, style, size;
+                // UC-10.5: разные иконки — своя цель (звезда), посещённая (галочка), чужая (точка)
+                let html, size, anchorY;
                 if (p.visited) {
-                    cls = 'ctrl-point owned';
-                    style = `border-color:${p.color};background:${p.color}66`;
-                    size = 16;
+                    html = `<span class="pt-plate pt-done" style="color:${p.color}">${PT_SVG.done}</span>`;
+                    size = 20; anchorY = 20;
                 } else if (p.mine) {
-                    cls = 'ctrl-point mine-free';
-                    style = '';
-                    size = 26;
+                    html = `<span class="pt-plate pt-mine">${PT_SVG.mine}</span>`;
+                    size = 30; anchorY = 28;
                 } else {
-                    cls = 'ctrl-point free muted';
-                    style = `border-color:${p.color}`;
-                    size = 10;
+                    html = `<span class="pt-enemy" style="background:${p.color}"></span>`;
+                    size = 14; anchorY = 7;
                 }
                 const m = L.marker([p.lat, p.lng], {
                     interactive: false,
                     icon: L.divIcon({
                         className: 'ctrl-wrap',
-                        html: `<div class="${cls}" style="${style}"></div>`,
+                        html: html,
                         iconSize: [size, size],
-                        iconAnchor: [size / 2, size / 2]
+                        iconAnchor: [size / 2, anchorY / 2]
                     })
                 });
                 gPoints.addLayer(m);
