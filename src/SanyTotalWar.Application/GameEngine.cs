@@ -305,17 +305,37 @@ public sealed class GameEngine
         // 3) войны по зонам-претензиям
         foreach (var claim in claims)
         {
-            // несколько войн против одной земли разрешены — если новая зона
-            // пересекается с уже идущей на том же контексте, это вступление (UC-07)
-            var overlapping = world.ActiveWars.FirstOrDefault(w =>
-                w.ContextTerritoryId == claim.Terr.Id &&
-                _geo.OverlapOrTouch(ShapesOf(w.ZoneParts), claim.Zone));
-            if (overlapping != null)
+            // несколько войн против одной земли разрешены: реальное пересечение
+            // (площадь ≥ MinZoneAreaM2, а не голое касание границы) с зоной
+            // идущей войны на том же контексте — вступление (UC-07), а остаток
+            // зоны оформляет отдельную новую войну (UC-06)
+            var active = world.ActiveWars
+                .Where(w => w.ContextTerritoryId == claim.Terr.Id)
+                .ToList();
+
+            var joined = false;
+            foreach (var w in active)
             {
-                if (!overlapping.IsParticipant(player.Id)) JoinWar(player, overlapping, events);
-                continue;
+                if (OverlapAreaM2(claim.Zone, ShapesOf(w.ZoneParts)) < MinZoneAreaM2) continue;
+                if (w.IsParticipant(player.Id)) continue;
+                JoinWar(player, w, events); // отказ («нет войск») не отменяет новый фронт
+                joined = true;
             }
-            StartWar(player, claim.Terr, claim.Zone, claim.ZoneKm2, events);
+
+            var warShapes = active.SelectMany(w => ShapesOf(w.ZoneParts)).ToList();
+            var residual = warShapes.Count > 0
+                ? _geo.Difference(claim.Zone, warShapes)
+                : claim.Zone;
+            var residualKm2 = _geo.AreaKm2(residual);
+
+            if (residual.Count > 0 && residualKm2 * 1e6 >= MinZoneAreaM2)
+            {
+                StartWar(player, claim.Terr, residual, residualKm2, events);
+            }
+            else if (!joined)
+            {
+                events.Add(new EngineEvent("info", "Зона целиком внутри идущей войны — второй фронт не объявлен"));
+            }
         }
     }
 
@@ -855,6 +875,15 @@ public sealed class GameEngine
         .ToList();
 
     public double AreaKm2(Territory t) => _geo.AreaKm2(PartsAsShapes(t));
+
+    // площадь реального пересечения зон (м²): площадь a минус площадь a∖b;
+    // в отличие от OverlapOrTouch голое касание границ даёт 0
+    private double OverlapAreaM2(List<GeoShape> a, List<GeoShape> b)
+    {
+        if (a.Count == 0 || b.Count == 0) return 0;
+        var rest = _geo.AreaKm2(a) - _geo.AreaKm2(_geo.Difference(a, b));
+        return Math.Max(0, rest * 1e6);
+    }
 
     public int ArmyLimitOf(Territory t) => ArmyPolicy.ArmyLimitFor(AreaKm2(t));
 
