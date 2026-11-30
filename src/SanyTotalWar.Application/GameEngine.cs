@@ -83,30 +83,6 @@ public sealed class GameEngine
                     world.RecentTracks.RemoveRange(0, world.RecentTracks.Count - 30);
             }
 
-            var home = OwnTerritoryCovering(playerId, points[^1]) ?? LargestOwn(playerId);
-        if (home is null)
-        {
-            events.Add(new EngineEvent("warn", "У вас нет территории — войска за марш не начисляются"));
-        }
-        else
-        {
-            var limit = ArmyLimitOf(home);
-            var raw = ArmyPolicy.SoldiersForWalk(homeMeters, ArmyPolicy.WalkBonusMul(home));
-            var before = home.Army;
-            home.Army = Math.Min(limit, home.Army + raw);
-            var gained = home.Army - before;
-            if (gained > 0)
-            {
-                events.Add(new EngineEvent("army", $"+{gained} солдат за марш {homeMeters:0} м"));
-                world.Log("army", $"{home.Name}: пополнение +{gained} (марш {homeMeters:0} м)");
-            }
-            if (raw > gained)
-            {
-                events.Add(new EngineEvent("warn", $"Лимит армии «{home.Name}» ({limit}) достигнут — войска не начисляются (UC-03)"));
-                world.Log("system", $"{home.Name} (UC-03): лимит {limit}, войска не начисляются");
-            }
-        }
-
         AwardZoneWalkers(playerId, zoneWalks, events);
         VisitWarPoints(playerId, points, events);
 
@@ -148,13 +124,48 @@ public sealed class GameEngine
             events.Add(arcError);
         }
 
-        if (captureShape is not null) ProcessCapture(player, captureShape, events);
-        else if (!closed && meters > 40) events.Add(new EngineEvent("info", $"Марш {meters:0} м — не замкнут, захвата нет"));
+        // UC-01/02: войска за марш начисляются на участок, порождённый этим же маршрутом
+        var plot = captureShape is not null
+            ? ProcessCapture(player, captureShape, homeMeters, events)
+            : null;
+        if (captureShape is null && !closed && meters > 40)
+            events.Add(new EngineEvent("info", $"Марш {meters:0} м — не замкнут, захвата нет"));
+
+        // участка нет (марш не замкнут, петля отклонена, петля целиком на чужой земле) — прежний начёт на тыл
+        if (plot is null)
+        {
+            var home = OwnTerritoryCovering(playerId, points[^1]) ?? LargestOwn(playerId);
+            if (home is null)
+                events.Add(new EngineEvent("warn", "У вас нет территории — войска за марш не начисляются"));
+            else
+                AwardMarch(home, homeMeters, events);
+        }
 
         CoalesceOwnTerritories(world, player.Id);
 
         world.Bump();
         return events;
+        }
+    }
+
+    // UC-02/03: начисление марша на целевую землю с учётом её лимита
+    private void AwardMarch(Territory home, double homeMeters, List<EngineEvent> events)
+    {
+        var world = W;
+        var limit = ArmyLimitOf(home);
+        var raw = ArmyPolicy.SoldiersForWalk(homeMeters, ArmyPolicy.WalkBonusMul(home));
+        var before = home.Army;
+        home.Army = Math.Min(limit, home.Army + raw);
+        var gained = home.Army - before;
+        if (gained > 0)
+        {
+            events.Add(new EngineEvent("army", $"+{gained} солдат за марш {homeMeters:0} м"));
+            world.Log("army", $"{home.Name}: пополнение +{gained} (марш {homeMeters:0} м)");
+        }
+        if (raw > gained)
+        {
+            events.Add(new EngineEvent("warn", $"Лимит армии «{home.Name}» ({limit}) достигнут — войска не начисляются (UC-03)"));
+            world.Log("system", $"{home.Name} (UC-03): лимит {limit}, войска не начисляются");
         }
     }
 
@@ -299,7 +310,8 @@ public sealed class GameEngine
         }
     }
 
-    private void ProcessCapture(Player player, GeoShape loop, List<EngineEvent> events)
+    // возвращает участок игрока, порождённый этим маршрутом (null — земля не оформлена)
+    private Territory? ProcessCapture(Player player, GeoShape loop, double homeMeters, List<EngineEvent> events)
     {
         var world = W;
 
@@ -327,6 +339,7 @@ public sealed class GameEngine
         var touched = owned
             .Where(t => _geo.DistanceMeters(new[] { loop }, PartsAsShapes(t)) <= TouchToleranceM)
             .ToList();
+        Territory? plot = null;
         if (touched.Count == 0)
         {
             if (freeKm2 * 1e6 >= MinPieceAreaM2)
@@ -339,6 +352,7 @@ public sealed class GameEngine
                     CreatedAtGameTime = world.GameNow,
                 };
                 world.Territories.Add(t);
+                plot = t;
                 world.Log("capture", $"UC-01 · Захвачено {freeKm2:0.00} км² — новая территория «{t.Name}» (лимит {ArmyLimitOf(t)})");
                 events.Add(new EngineEvent("capture", $"Новая территория «{t.Name}»: {freeKm2:0.00} км²"));
             }
@@ -353,10 +367,15 @@ public sealed class GameEngine
             foreach (var other in absorbed) world.Territories.Remove(other);
             target.Parts = ToParts(merged);
             target.Army += addedArmy;
+            plot = target;
             var newArea = AreaKm2(target);
             world.Log("capture", $"UC-04 · Объединение в «{target.Name}»: {newArea:0.00} км², армия {target.Army}, лимит {ArmyLimitOf(target)}");
             events.Add(new EngineEvent("capture", $"Территории объединены: {newArea:0.00} км² (лимит {ArmyLimitOf(target)})"));
         }
+
+        // UC-01/02: марш начисляется на оформленный участок ДО оформления войн —
+        // свежие войска видны мобилизации StartWar/JoinWar этого же трека
+        if (plot is not null) AwardMarch(plot, homeMeters, events);
 
         // 3) войны по зонам-претензиям
         foreach (var claim in claims)
@@ -393,6 +412,8 @@ public sealed class GameEngine
                 events.Add(new EngineEvent("info", "Зона целиком внутри идущей войны — второй фронт не объявлен"));
             }
         }
+
+        return plot;
     }
 
     // --------------------------------------------------------------- UC-06/07: войны

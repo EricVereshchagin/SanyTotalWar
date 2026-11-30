@@ -71,6 +71,7 @@ Report(meId, engine.AddTrack(meId, loop1));
 var cap = world.TerritoriesOf(meId).First(t => t.Name == "Сектор 1");
 Console.WriteLine($"   max deviation drawn vs stored: {MaxDeviation(loop1, cap.Parts.SelectMany(p => p.Exterior).ToList()):0.0} m");
 Console.WriteLine($"   parts={cap.Parts.Count} vertices={cap.Parts.Sum(p => p.Exterior.Count)} (drawn {loop1.Count})");
+Console.WriteLine($"   UC-02 на свежей земле: army={cap.Army} {(cap.Army > 0 ? "OK" : "FAIL (нет начислений!)")}");
 
 // Ходьба кругом внутри своей территории: контур не должен измениться
 Console.WriteLine("\n== walk circle inside own land ==");
