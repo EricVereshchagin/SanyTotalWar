@@ -14,9 +14,16 @@
     <div class="dock-body">
         @if (ActiveWars > 0)
         {
-            foreach (var war in World.Wars.Where(w => !w.Ended).Take(4))
+            foreach (var front in World.Fronts.Take(ShownFronts))
             {
-                <WarCard War="war" />
+                <FrontCard Front="front" ShowActions="false" />
+            }
+            @if (BotSlots > 0)
+            {
+                foreach (var war in World.Wars.Where(w => !w.Ended && !w.IAmSide).Take(BotSlots))
+                {
+                    <WarCard War="war" />
+                }
             }
         }
         else
@@ -29,7 +36,9 @@
 @code {
     [Parameter] public required WorldVm World { get; set; }
 
-    private int ActiveWars => World.Wars.Count(w => !w.Ended);
+    private int ShownFronts => Math.Min(4, World.Fronts.Count);
+    private int BotSlots => Math.Max(0, 4 - ShownFronts);
+    private int ActiveWars => World.Fronts.Count + World.Wars.Count(w => !w.Ended && !w.IAmSide);
 
     private void SetTab(string tab)
     {

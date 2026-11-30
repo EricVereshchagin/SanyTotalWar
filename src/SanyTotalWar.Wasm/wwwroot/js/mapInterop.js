@@ -17,6 +17,7 @@
     let renderPending = null;
     let zoomingNow = false;
     let lastSelId = null;
+    let lastSelWarId = null;
     let photoPatternReady = false;
 
     // паттерн-заливка своих земель фотографией (bbox territories, cover)
@@ -42,7 +43,8 @@
     // дифф состояния для фоновых FX-анимаций
     let fxPrimed = false;          // первый кадр — только фиксируем базу, без анимаций
     let seenTerr = new Map();      // id -> { bld, area }
-    let seenWars = new Set();      // id активных войн
+    let seenWars = new Set();      // id единиц отображения (фронт = id якоря)
+    let seenWarMembers = new Map();// id -> [memberIds] активных войн единицы
     let lastWarCenters = new Map();// id -> [lat,lng]
 
     // UC-10.5: иконки точек — своя цель, посещённая, чужая
@@ -199,7 +201,11 @@
     }
 
     function spawnFx(state) {
-        const nowTerr = new Map(), nowWars = new Set(), nowCenters = new Map();
+        const nowTerr = new Map(), nowWars = new Set(), nowCenters = new Map(), nowMembers = new Map();
+
+        // все войны, присутствующие сейчас (через состав единиц) — для подавления ложного «мира»
+        const aliveWarIds = new Set();
+        for (const w of state.wars) for (const m of (w.memberIds || [w.id])) aliveWarIds.add(m);
 
         for (const t of state.territories) {
             const c = centroidOf(t);
@@ -237,19 +243,33 @@
             let la = 0, ln = 0;
             for (const p of ring) { la += p[0]; ln += p[1]; }
             const c = [la / ring.length, ln / ring.length];
+            const members = w.memberIds || [w.id];
             nowWars.add(w.id);
             nowCenters.set(w.id, c);
-            if (fxPrimed && !seenWars.has(w.id)) {
-                // новая война: ударные кольца + залп ⚔
-                fxMarker(c[0], c[1],
-                    '<div class="fx fx-war"><i></i><i></i><i></i><b></b><s>⚔</s></div>', 3400);
+            nowMembers.set(w.id, members);
+            if (fxPrimed) {
+                // известны все войны, входившие в прошлые единицы (фронт переекорился
+                // после окончания якорной войны — это не новая война)
+                let known = seenWarMembers.get(w.id);
+                if (!known) {
+                    known = [];
+                    for (const ids of seenWarMembers.values()) known = known.concat(ids);
+                }
+                // залп: новая война появилась во фронт/список (состав зон статичен)
+                if (members.some(m => !known.includes(m))) {
+                    fxMarker(c[0], c[1],
+                        '<div class="fx fx-war"><i></i><i></i><i></i><b></b><s>⚔</s></div>', 3400);
+                }
             }
         }
 
-        for (const id of seenWars) {
-            if (!nowWars.has(id) && lastWarCenters.has(id)) {
-                const c = lastWarCenters.get(id);
-                // война завершилась: дуга мира + галочка
+        // война завершилась: дуга мира, только когда вся единица погасла
+        // (фронт с живыми участниками продолжает воевать)
+        for (const [unitId, ids] of seenWarMembers) {
+            if (nowWars.has(unitId)) continue;
+            const dead = ids.every(m => !aliveWarIds.has(m));
+            if (dead && lastWarCenters.has(unitId)) {
+                const c = lastWarCenters.get(unitId);
                 fxMarker(c[0], c[1],
                     '<div class="fx fx-peace"><i></i><s>✓</s></div>', 2500);
             }
@@ -257,6 +277,7 @@
 
         seenTerr = nowTerr;
         seenWars = nowWars;
+        seenWarMembers = nowMembers;
         lastWarCenters = nowCenters;
         fxPrimed = true;
     }
@@ -378,10 +399,13 @@
             renderPending = state;
             return;
         }
-        var selChanged = (state.sel || null) !== lastSelId;
+        var selId = state.sel || null;
+        var selWar = state.selWar || null;
+        var selChanged = selId !== lastSelId || selWar !== lastSelWarId;
         if (state.version === lastVersion && !selChanged) return;
         lastVersion = state.version;
-        lastSelId = state.sel || null;
+        lastSelId = selId;
+        lastSelWarId = selWar;
 
         gWars.clearLayers();
         warIndex.clear();
@@ -425,6 +449,11 @@
             });
             gWars.addLayer(glow);
             gWars.addLayer(zone);
+
+            if (String(w.id) === selWar) {
+                if (glow._path) glow._path.classList.add('sel');
+                if (zone._path) zone._path.classList.add('sel');
+            }
 
             for (const p of (w.points || [])) {
                 // UC-10.5: разные иконки — своя цель (звезда), посещённая (галочка), чужая (точка)

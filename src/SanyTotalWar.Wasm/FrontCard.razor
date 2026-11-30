@@ -1,0 +1,73 @@
+@using SanyTotalWar.Wasm.Services
+
+@if (!Front.Merged && ShowActions)
+{
+    <WarCard War="Front.Members[0]" />
+}
+else
+{
+    <div class="war-card front-card @(Front.Merged ? "merged" : "")">
+        <div class="war-card-head">
+            <span class="war-name">@Front.Name@(Front.Merged ? " · фронт" : "")</span>
+            <span class="war-timer">@TimerText</span>
+        </div>
+        <div class="war-meta">
+            Зона: @Front.ZoneKm2.ToString("0.00") км² · @Front.Sides.Count сторон
+            @if (Front.Merged)
+            {
+                <text> · @Front.Members.Count войны на фронте</text>
+            }
+            <text> · ваши войска: @Front.MyMob</text>
+        </div>
+        <div class="war-sides">
+            @foreach (var s in Front.Sides.OrderByDescending(x => x.Mob))
+            {
+                <div class="side-row @(s.Me ? "me" : "")">
+                    <span class="side-dot" style="background:@s.Color"></span>
+                    <span class="side-name">@s.Name</span>
+                    <span class="side-mob">@s.Mob</span>
+                </div>
+            }
+        </div>
+        <div class="war-points">Очки контроля: @Front.MyPoints / @Front.MyPointsPossible</div>
+
+        @if (Front.Merged)
+        {
+            <button type="button" class="btn front-toggle" @onclick="Toggle">
+                @(_expanded ? "СКРЫТЬ ВОЙНЫ" : $"ВОЙНЫ ФРОНТА · {Front.Members.Count}")
+            </button>
+            @if (_expanded)
+            {
+                <div class="front-members">
+                    @foreach (var w in Front.Members)
+                    {
+                        if (ShowActions)
+                        {
+                            <WarCard War="w" />
+                        }
+                        else
+                        {
+                            <div class="front-member-row">
+                                <span class="side-name">@w.Name</span>
+                                <span class="side-mob">@w.MyMob</span>
+                                <span class="side-c">@w.MyPoints/@w.PointsPossible</span>
+                                <span class="war-timer">@($"{w.MinutesLeft / 60}ч {w.MinutesLeft % 60:00}м")</span>
+                            </div>
+                        }
+                    }
+                </div>
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public required FrontVm Front { get; set; }
+    [Parameter] public bool ShowActions { get; set; } = true;
+
+    private bool _expanded;
+
+    private string TimerText => $"до конца: {(Front.MinutesLeft / 60)} ч {(Front.MinutesLeft % 60):00} м";
+
+    private void Toggle() => _expanded = !_expanded;
+}

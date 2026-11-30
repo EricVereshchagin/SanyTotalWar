@@ -10,6 +10,7 @@
 @using System.Text.Json.Serialization
 @inject GameEngine Engine
 @inject IWorldRepository Repository
+@inject IGeometryService Geo
 @inject UiState Ui
 @inject IJSRuntime Js
 @implements IDisposable
@@ -89,7 +90,7 @@
                     </button>
                 </div>
 
-                @if (MyWars.Count == 0)
+                @if (MyFronts.Count == 0)
                 {
                     <div class="stage-list-empty">
                         Ты пока не участвуешь в активных войнах.
@@ -97,14 +98,14 @@
                 }
                 else
                 {
-                    @foreach (var war in MyWars)
+                    @foreach (var front in MyFronts)
                     {
-                        <div @key="war.Id" class="stage-war-entry">
-                            <WarCard War="war"/>
+                        <div @key="front.Id" class="stage-war-entry">
+                            <FrontCard Front="front"/>
 
                             <button type="button"
                                     class="stage-map-button"
-                                    @onclick="() => SelectWarFromList(war.Id)">
+                                    @onclick="() => SelectWarFromList(front.Id)">
                                 <span>На карте</span>
                                 <span aria-hidden="true">↗</span>
                             </button>
@@ -124,7 +125,11 @@
                         @onclick="CloseDossier">×
                 </button>
 
-                @if (SelectedWar is not null)
+                @if (SelectedFront is not null)
+                {
+                    <FrontCard Front="SelectedFront"/>
+                }
+                else if (SelectedWar is not null)
                 {
                     <WarCard War="SelectedWar"/>
                 }
@@ -148,12 +153,18 @@
     private DotNetObjectReference<Home>? _self;
     private WorldVm? _vm;
     private string? _pendingPayload;
+    private Dictionary<Guid, List<double[][]>> _frontRings = new();
     private long _pushedVersion = -1;
     private CancellationTokenSource? _cts;
     private string? OpenPanel { get; set; }
-    private bool IsDossierOpen => Sel is not null;
+    private bool IsDossierOpen => SelectedFront is not null || SelectedWar is not null || Sel is not null;
     private WorldVm? Vm => _vm;
     private Guid? SelectedWarId { get; set; }
+
+    private FrontVm? SelectedFront =>
+        SelectedWarId is { } id
+            ? _vm?.Fronts.FirstOrDefault(f => f.Id == id)
+            : null;
 
     private WarVm? SelectedWar =>
         SelectedWarId is { } id
@@ -166,10 +177,7 @@
             .OrderBy(t => t.Name)
             .ToList() ?? [];
 
-    private List<WarVm> MyWars =>
-        _vm?.Wars
-            .Where(w => w.IAmSide && !w.Ended)
-            .ToList() ?? [];
+    private List<FrontVm> MyFronts => _vm?.Fronts ?? [];
 
     private TerrVm? Sel => _vm?.Territories.FirstOrDefault(t => t.Id == Ui.SelectedTerritoryId);
 
@@ -361,16 +369,55 @@
                     w.Ended, w.WinnerId is null ? null : world.PlayerById(w.WinnerId.Value)?.Name, w.EndReason));
             }
 
+            var fronts = new List<FrontVm>();
+            _frontRings = new Dictionary<Guid, List<double[][]>>();
+            var vmById = wars.ToDictionary(w => w.Id);
+            foreach (var group in WarFronts.GroupPlayerWars(world, Geo, meId))
+            {
+                var members = group.Select(w => vmById[w.Id]).ToList();
+                var anchor = group[0];
+
+                var zoneShapes = group
+                    .SelectMany(w => w.ZoneParts.Select(p => new GeoShape(p.Exterior, p.Holes)))
+                    .ToList();
+                var union = Geo.Union(zoneShapes);
+                _frontRings[anchor.Id] = RingsOf(union.Select(s => s.Exterior));
+
+                var agg = new Dictionary<Guid, (string Name, string Color, int Mob, bool Me)>();
+                foreach (var w in group)
+                {
+                    foreach (var s in w.Sides)
+                    {
+                        var p = world.PlayerById(s.PlayerId);
+                        var isMe = s.PlayerId == meId;
+                        if (agg.TryGetValue(s.PlayerId, out var e))
+                            agg[s.PlayerId] = (e.Name, e.Color, e.Mob + s.Mobilized, e.Me);
+                        else
+                            agg[s.PlayerId] = (p?.Name ?? "?", isMe ? "#c6f24e" : p?.ColorHex ?? "#999", s.Mobilized, isMe);
+                    }
+                }
+
+                fronts.Add(new FrontVm(
+                    anchor.Id, anchor.Name, Geo.AreaKm2(union),
+                    agg.Values.OrderByDescending(v => v.Mob)
+                        .Select(v => new FrontSideVm(v.Name, v.Color, v.Mob, v.Me)).ToList(),
+                    members.Select(m => m.MinutesLeft).Min(),
+                    members.Sum(m => m.MyMob),
+                    members.Sum(m => m.MyPoints),
+                    members.Sum(m => m.PointsPossible),
+                    members, group.Count > 1));
+            }
+
             var myTerrs = terrs.Where(t => t.My).ToList();
 
             var vm = new WorldVm(
-                world.Version, world.GameNow, terrs, wars,
+                world.Version, world.GameNow, terrs, wars, fronts,
                 world.JournalSnapshot().Select(j => new JournalVm(j.GameTime, j.Kind, j.Message)).ToList(),
                 myTerrs.Sum(t => t.Army),
                 myTerrs.Sum(t => t.AreaKm2),
                 myTerrs.Sum(t => t.Limit),
                 meId,
-                wars.Count(w => w.IAmSide && !w.Ended));
+                fronts.Count);
 
             _pendingPayload = BuildPayloadCore(world, vm);
             return vm;
@@ -430,20 +477,38 @@
             }).ToList(),
         }).ToList();
 
-        var wars = world.Wars.Where(w => !w.Ended).Select(w => new
+        var frontUnits = vm.Fronts.Select(f => new
         {
-            id = w.Id,
-            contextTerritoryId = w.ContextTerritoryId,
-            rings = RingsOf(w.ZoneParts.Select(p => p.Exterior)),
-            points = w.Points.Select(p => new
-            {
-                lat = p.Position.Lat,
-                lng = p.Position.Lng,
-                mine = p.OwnerSidePlayerId == vm.MyId,
-                color = colors.GetValueOrDefault(p.OwnerSidePlayerId, "#999"),
-                visited = p.Visited
-            }).ToList()
+            id = f.Id,
+            contextTerritoryId = f.Members[0].TerritoryId,
+            rings = _frontRings.GetValueOrDefault(f.Id) ?? new List<double[][]>(),
+            points = f.Members
+                .Select(m => world.WarById(m.Id))
+                .Where(w => w is not null)
+                .SelectMany(w => w!.Points)
+                .Select(p => PointDto(p, vm.MyId, colors))
+                .ToList(),
+            memberIds = f.Members.Select(m => m.Id).ToList(),
+            merged = f.Merged
         }).ToList();
+
+        var frontWarIds = vm.Fronts.SelectMany(f => f.Members.Select(m => m.Id)).ToHashSet();
+        var standalone = world.Wars
+            .Where(w => !w.Ended && !frontWarIds.Contains(w.Id))
+            .Select(w => new
+            {
+                id = w.Id,
+                contextTerritoryId = w.ContextTerritoryId,
+                rings = RingsOf(w.ZoneParts.Select(p => p.Exterior)),
+                points = w.Points.Select(p => PointDto(p, vm.MyId, colors)).ToList(),
+                memberIds = new List<Guid> { w.Id },
+                merged = false
+            })
+            .ToList();
+
+        var wars = new List<object>();
+        wars.AddRange(frontUnits);
+        wars.AddRange(standalone);
 
         var tracks = world.RecentTracks
             .Where(t => world.GameNow - t.AtGameTime <= TimeSpan.FromHours(3) && t.Points.Count >= 2)
@@ -455,7 +520,7 @@
             })
             .ToList();
 
-        var dto = new { version = vm.Version, territories = territoryDtos, wars, tracks, sel = Ui.SelectedTerritoryId?.ToString() ?? "" };
+        var dto = new { version = vm.Version, territories = territoryDtos, wars, tracks, sel = Ui.SelectedTerritoryId?.ToString() ?? "", selWar = SelectedWarId?.ToString() ?? "" };
         return JsonSerializer.Serialize(dto, options);
     }
 
@@ -463,6 +528,15 @@
         .Where(r => r.Count >= 3)
         .Select(r => r.Select(p => new[] { p.Lat, p.Lng }).ToArray())
         .ToList();
+
+    private static object PointDto(WarPoint p, Guid meId, Dictionary<Guid, string> colors) => new
+    {
+        lat = p.Position.Lat,
+        lng = p.Position.Lng,
+        mine = p.OwnerSidePlayerId == meId,
+        color = colors.GetValueOrDefault(p.OwnerSidePlayerId, "#999"),
+        visited = p.Visited
+    };
 
     [JSInvokable]
     public async Task OnTrackCompleted(double[][] points)
