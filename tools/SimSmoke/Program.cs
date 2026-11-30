@@ -21,7 +21,7 @@ void Dump(string title)
     foreach (var t in world.Territories)
         Console.WriteLine($"  [{world.PlayerById(t.OwnerId)!.Name,-16}] {t.Name,-22} area={engine.AreaKm2(t):0.000} km2 army={t.Army}/{engine.ArmyLimitOf(t)} bld={string.Join(',', t.Buildings.Select(b => b.Type))}");
     foreach (var w in world.Wars)
-        Console.WriteLine($"  WAR {w.Name}{(w.Ended ? " (ENDED: " + w.EndReason + ")" : "")} zone={w.ZoneAreaKm2:0.000} km2 sides=[{string.Join("; ", w.Sides.Select(s => $"{world.PlayerById(s.PlayerId)!.Name}:{s.Mobilized}"))}] pts={w.Points.Count(x => x.Visited)}/{w.Points.Count}");
+        Console.WriteLine($"  WAR {w.Name}{(w.Ended ? " (ENDED: " + w.EndReason + ")" : "")} zone={w.ZoneAreaKm2:0.000} km2 sideCap={engine.WarSideCapOf(w)} sides=[{string.Join("; ", w.Sides.Select(s => $"{world.PlayerById(s.PlayerId)!.Name}:{s.Mobilized}"))}] pts={w.Points.Count(x => x.Visited)}/{w.Points.Count}");
 }
 
 static GeoPoint Shift(GeoPoint p, double dx, double dy) => GeoSketch.OffsetM(p, dx, dy);
@@ -71,6 +71,7 @@ Report(meId, engine.AddTrack(meId, loop1));
 var cap = world.TerritoriesOf(meId).First(t => t.Name == "Сектор 1");
 Console.WriteLine($"   max deviation drawn vs stored: {MaxDeviation(loop1, cap.Parts.SelectMany(p => p.Exterior).ToList()):0.0} m");
 Console.WriteLine($"   parts={cap.Parts.Count} vertices={cap.Parts.Sum(p => p.Exterior.Count)} (drawn {loop1.Count})");
+Console.WriteLine($"   UC-02 на свежей земле: army={cap.Army} {(cap.Army > 0 ? "OK" : "FAIL (нет начислений!)")}");
 
 // Ходьба кругом внутри своей территории: контур не должен измениться
 Console.WriteLine("\n== walk circle inside own land ==");
@@ -163,6 +164,26 @@ Report(steel.Id, engine.AddTrack(steel.Id, ClosedRing(zoneCenter, 90, 10, rng)))
 
 var warObj = world.WarById(war.Id)!;
 Dump("after join");
+
+// Регрессия UC-06/07: пересекающая петля участника идущей войны
+// должна дать вступление-минимум-ничего + ВТОРУЮ войну по остатку зоны
+Console.WriteLine("\n== second war across active war zone ==");
+var war1 = world.ActiveWars.First(w => w.ContextTerritoryId == redsTerr.Id);
+Console.WriteLine($"   UC-07 join preserved: steel in «{war1.Name}» = {war1.IsParticipant(steel.Id)}");
+var warsBefore = world.Wars.Count;
+var cross = ClosedRing(GeoSketch.OffsetM(redsCenter, 40, 130), 150, 12, rng);
+Report(meId, engine.AddTrack(meId, cross));
+var frontB = world.ActiveWars.FirstOrDefault(w => w.Id != war1.Id && w.ContextTerritoryId == redsTerr.Id);
+Console.WriteLine($"   wars on «{redsTerr.Name}»: {warsBefore} -> {world.Wars.Count}, second active: {frontB?.Name ?? "НЕТ (РЕГРЕССИЯ!)"}");
+if (frontB is not null)
+{
+    var z1 = war1.ZoneParts.Select(p => new GeoShape(p.Exterior, p.Holes)).ToList();
+    var z2 = frontB.ZoneParts.Select(p => new GeoShape(p.Exterior, p.Holes)).ToList();
+    var ov = Math.Max(0, (geo.AreaKm2(z1) - geo.AreaKm2(geo.Difference(z1, z2))) * 1e6);
+    Console.WriteLine($"   z1∩z2 overlap ≈ {ov:0} м² (зоны второго фронта не должны пересекать «{war1.Name}»)");
+    Console.WriteLine($"   z2 parts={frontB.ZoneParts.Count} area={frontB.ZoneAreaKm2:0.000} km2");
+}
+Dump("after second war");
 
 // UC-08: подкрепление из смежной территории атакующего
 Console.WriteLine("\n== UC-08 reinforcements ==");

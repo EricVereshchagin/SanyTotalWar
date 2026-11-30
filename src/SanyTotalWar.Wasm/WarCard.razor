@@ -10,10 +10,10 @@
         <span class="war-timer">@TimerText</span>
     </div>
     <div class="war-meta">
-        Зона: @War.ZoneKm2.ToString("0.00") км² · @War.Sides.Count стороны
+        Зона: @War.ZoneKm2.ToString("0.00") км² · @War.Sides.Count стороны · лимит @War.SideCap на сторону
         @if (War.IAmSide)
         {
-            <text> · ваши войска: @War.MyMob</text>
+            <text> · ваши войска: @War.MyMob / @War.SideCap</text>
         }
     </div>
     <div class="war-sides">
@@ -22,7 +22,7 @@
             <div class="side-row @(s.Me ? "me" : "")">
                 <span class="side-dot" style="background:@s.Color"></span>
                 <span class="side-name">@s.Name</span>
-                <span class="side-mob">@s.Mob</span>
+                <span class="side-mob">@s.Mob / @War.SideCap</span>
                 <span class="side-c" title="C = 0.5·H + 0.5·S(UC-12)">C=@s.C.ToString("0.00")</span>
                 <span class="side-bar"><span style="width:@(Math.Clamp(s.C * 100, 0, 100).ToString("0"))%"></span></span>
             </div>
@@ -45,7 +45,7 @@
             <button class="btn retreat" disabled="@(!CanRetreat)" @onclick="DoRetreat">ОТСТУПИТЬ @RetreatCount</button>
         </div>
         <div class="war-hint">
-            Отступление −50% войск (UC-09). Смежные территории — в радиусе 2.5 км (UC-08).
+            Отступление −50% войск (UC-09). Смежные территории — в радиусе 2.5 км (UC-08). Лимит войск стороны — от площади зоны, как лимит армии.
         </div>
     }
 </div>
