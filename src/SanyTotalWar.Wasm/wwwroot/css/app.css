@@ -405,6 +405,12 @@ html, body {
 }
 .front-member-row .side-name { flex: 1 1 auto; }
 
+/* подкрепление на фронт */
+
+.front-reinforce select { flex: 1 1 160px; }
+.front-reinforce .btn.war { flex: 1 1 100%; }
+.front-card .war-hint { overflow-wrap: anywhere; }
+
 /* РєРЅРѕРїРєРё */
 
 .btn {

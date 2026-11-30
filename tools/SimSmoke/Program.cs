@@ -21,7 +21,7 @@ void Dump(string title)
     foreach (var t in world.Territories)
         Console.WriteLine($"  [{world.PlayerById(t.OwnerId)!.Name,-16}] {t.Name,-22} area={engine.AreaKm2(t):0.000} km2 army={t.Army}/{engine.ArmyLimitOf(t)} bld={string.Join(',', t.Buildings.Select(b => b.Type))}");
     foreach (var w in world.Wars)
-        Console.WriteLine($"  WAR {w.Name}{(w.Ended ? " (ENDED: " + w.EndReason + ")" : "")} zone={w.ZoneAreaKm2:0.000} km2 sides=[{string.Join("; ", w.Sides.Select(s => $"{world.PlayerById(s.PlayerId)!.Name}:{s.Mobilized}"))}] pts={w.Points.Count(x => x.Visited)}/{w.Points.Count}");
+        Console.WriteLine($"  WAR {w.Name}{(w.Ended ? " (ENDED: " + w.EndReason + ")" : "")} zone={w.ZoneAreaKm2:0.000} km2 sideCap={engine.WarSideCapOf(w)} sides=[{string.Join("; ", w.Sides.Select(s => $"{world.PlayerById(s.PlayerId)!.Name}:{s.Mobilized}"))}] pts={w.Points.Count(x => x.Visited)}/{w.Points.Count}");
 }
 
 static GeoPoint Shift(GeoPoint p, double dx, double dy) => GeoSketch.OffsetM(p, dx, dy);

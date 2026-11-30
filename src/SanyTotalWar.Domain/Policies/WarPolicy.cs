@@ -14,4 +14,13 @@ public static class WarPolicy
     }
 
     public static int PointsPerCycle(double zoneAreaKm2) => Math.Max(3, (int)Math.Ceiling(4 * zoneAreaKm2));
+
+    /// <summary>Лимит войск одной стороны в войне: та же формула, что у лимита армии, от площади спорной зоны.</summary>
+    public static int SideTroopCap(double zoneAreaKm2) => ArmyPolicy.ArmyLimitFor(zoneAreaKm2);
+
+    public const double ZoneSoldiersPerKm = 10.0;
+    public const int PointSoldiers = 20;
+
+    /// <summary>UC-10.5: солдаты в бой за ходьбу внутри зоны войны (10 на км).</summary>
+    public static int ZoneSoldiersForWalk(double meters) => (int)(meters * ZoneSoldiersPerKm / 1000.0);
 }

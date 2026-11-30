@@ -54,6 +54,12 @@ public sealed class GameEngine
 
             var meters = GeoMath.TrackLengthM(points);
 
+            // UC-10.5: километры внутри зон активных войн игрока кормят бой, а не тыл
+            var zoneWalks = ZoneWalkMeters(playerId, points);
+            var zoneMeters = 0.0;
+            foreach (var v in zoneWalks.Values) zoneMeters += v;
+            var homeMeters = Math.Max(0, meters - zoneMeters);
+
             // По юзер-кейсам петля — это ЛЮБОЕ самопересечение маршрута;
             // «конец возле начала» — просто частный случай (участок между
             // точкой пересечения и текущим концом = захватываемая кольцо).
@@ -85,14 +91,14 @@ public sealed class GameEngine
         else
         {
             var limit = ArmyLimitOf(home);
-            var raw = ArmyPolicy.SoldiersForWalk(meters, ArmyPolicy.WalkBonusMul(home));
+            var raw = ArmyPolicy.SoldiersForWalk(homeMeters, ArmyPolicy.WalkBonusMul(home));
             var before = home.Army;
             home.Army = Math.Min(limit, home.Army + raw);
             var gained = home.Army - before;
             if (gained > 0)
             {
-                events.Add(new EngineEvent("army", $"+{gained} солдат за марш {meters:0} м"));
-                world.Log("army", $"{home.Name}: пополнение +{gained} (марш {meters:0} м)");
+                events.Add(new EngineEvent("army", $"+{gained} солдат за марш {homeMeters:0} м"));
+                world.Log("army", $"{home.Name}: пополнение +{gained} (марш {homeMeters:0} м)");
             }
             if (raw > gained)
             {
@@ -101,6 +107,7 @@ public sealed class GameEngine
             }
         }
 
+        AwardZoneWalkers(playerId, zoneWalks, events);
         VisitWarPoints(playerId, points, events);
 
         // UC-01/04: петля (самопересечение или конец у начала) или дуга от границ своей земли
@@ -238,8 +245,57 @@ public sealed class GameEngine
                 }
             }
             if (taken == 0) continue;
-            world.Log("war", $"UC-10.5 · {war.Name}: {world.PlayerById(playerId)?.Name} посещает {taken} своих точек (+{taken} очк.)");
-            events.Add(new EngineEvent("war", $"Очки контроля +{taken} ({war.Name})"));
+            var side = war.SideOf(playerId)!;
+            var cap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
+            var before = side.Mobilized;
+            side.Mobilized = Math.Min(cap, side.Mobilized + taken * WarPolicy.PointSoldiers);
+            var soldiers = side.Mobilized - before;
+            world.Log("war", $"UC-10.5 · {war.Name}: {world.PlayerById(playerId)?.Name} посещает {taken} своих точек " +
+                             $"(+{taken} очк., +{soldiers} в бой, {side.Mobilized}/{cap})");
+            events.Add(new EngineEvent("war", $"Очки контроля +{taken} и +{soldiers} солдат в бой ({war.Name})"));
+        }
+    }
+
+    // UC-10.5: длина пути внутри каждой активной зоны войны, где игрок — сторона;
+    // сегмент относится к первой накрывшей его зоне (зоны разных фронтов не пересекаются)
+    private Dictionary<War, double> ZoneWalkMeters(Guid playerId, List<GeoPoint> points)
+    {
+        var result = new Dictionary<War, double>();
+        var wars = W.ActiveWars.Where(w => w.IsParticipant(playerId)).ToList();
+        if (wars.Count == 0 || points.Count < 2) return result;
+        var shapes = wars.ToDictionary(w => w, w => ShapesOf(w.ZoneParts));
+        for (var i = 1; i < points.Count; i++)
+        {
+            var a = points[i - 1];
+            var b = points[i];
+            var mid = new GeoPoint((a.Lat + b.Lat) * 0.5, (a.Lng + b.Lng) * 0.5);
+            foreach (var w in wars)
+            {
+                if (!_geo.CoversPoint(shapes[w], mid)) continue;
+                result.TryGetValue(w, out var acc);
+                result[w] = acc + GeoMath.ApproxDistanceM(a, b);
+                break;
+            }
+        }
+        return result;
+    }
+
+    private void AwardZoneWalkers(Guid playerId, Dictionary<War, double> zoneWalks, List<EngineEvent> events)
+    {
+        var world = W;
+        foreach (var (war, metersInZone) in zoneWalks)
+        {
+            var side = war.SideOf(playerId);
+            var raw = WarPolicy.ZoneSoldiersForWalk(metersInZone);
+            if (side is null || raw <= 0) continue;
+            var cap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
+            var before = side.Mobilized;
+            side.Mobilized = Math.Min(cap, side.Mobilized + raw);
+            var gained = side.Mobilized - before;
+            if (gained <= 0) continue;
+            world.Log("war", $"UC-10.5 · {war.Name}: {world.PlayerById(playerId)?.Name} +{gained} в бой " +
+                             $"за {metersInZone:0} м в зоне ({side.Mobilized}/{cap})");
+            events.Add(new EngineEvent("war", $"«{war.Name}»: +{gained} за ходьбу в зоне ({side.Mobilized}/{cap})"));
         }
     }
 
@@ -345,7 +401,8 @@ public sealed class GameEngine
     {
         var world = W;
         var defTotal = defender.Army;
-        var defMob = WarPolicy.DefenderMobilization(defender.Army, zoneKm2, AreaKm2(defender));
+        var sideCap = WarPolicy.SideTroopCap(zoneKm2);
+        var defMob = Math.Min(WarPolicy.DefenderMobilization(defender.Army, zoneKm2, AreaKm2(defender)), sideCap);
         // война объявляется так же с нулевым штабом: претензия не зависит от армии;
         // войска добираются ходьбой и подкреплениями (UC-08)
         var source = PickCommitSource(attacker.Id, zone, includeEmptySource: true);
@@ -358,7 +415,7 @@ public sealed class GameEngine
         var atkTotal = source.Army;
         var atkMob = source.Army <= 0
             ? 0
-            : Math.Max(1, Math.Min(source.Army, (int)Math.Floor(source.Army * WarPolicy.AttackerCommitShare)));
+            : Math.Max(1, Math.Min(Math.Min(source.Army, (int)Math.Floor(source.Army * WarPolicy.AttackerCommitShare)), sideCap));
         source.Army -= atkMob;
         defender.Army -= defMob;
 
@@ -380,8 +437,8 @@ public sealed class GameEngine
         world.Wars.Add(war);
 
         world.Log("war", $"UC-06 · {war.Name}: {attacker.Name} вторгается на земли {world.PlayerById(defender.OwnerId)?.Name}. " +
-                         $"Зона {zoneKm2:0.00} км². В войну ушли {atkMob} из {atkTotal} атакующих и {defMob} из {defTotal} обороняющихся; остальная армия остаётся вне войны");
-        events.Add(new EngineEvent("war", $"ВОЙНА! {war.Name}: зона {zoneKm2:0.00} км², ваши войска в зоне: {atkMob}"));
+                         $"Зона {zoneKm2:0.00} км², лимит {sideCap} войск на сторону. В войну ушли {atkMob} из {atkTotal} атакующих и {defMob} из {defTotal} обороняющихся; остальная армия остаётся вне войны");
+        events.Add(new EngineEvent("war", $"ВОЙНА! {war.Name}: зона {zoneKm2:0.00} км², ваши войска в зоне: {atkMob}/{sideCap}"));
         if (atkMob == 0)
         {
             events.Add(new EngineEvent("warn", "Ты вошёл в войну без войск — беги в зону и подкрепляйся (UC-08)"));
@@ -398,11 +455,12 @@ public sealed class GameEngine
             events.Add(new EngineEvent("warn", "Нет войск, чтобы вступить в войну"));
             return;
         }
-        var mob = Math.Max(1, Math.Min(source.Army, (int)Math.Floor(source.Army * WarPolicy.AttackerCommitShare)));
+        var sideCap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
+        var mob = Math.Max(1, Math.Min(Math.Min(source.Army, (int)Math.Floor(source.Army * WarPolicy.AttackerCommitShare)), sideCap));
         source.Army -= mob;
         war.Sides.Add(new WarSide { PlayerId = joiner.Id, Mobilized = mob, SourceTerritoryId = source.Id });
         war.LastJoinAtGameTime = world.GameNow;
-        world.Log("war", $"UC-07 · {joiner.Name} вступает в {war.Name} третьей стороной: мобилизовано {mob}. Отсчёт 24 ч перезапущен");
+        world.Log("war", $"UC-07 · {joiner.Name} вступает в {war.Name} третьей стороной: мобилизовано {mob}/{sideCap}. Отсчёт 24 ч перезапущен");
         events.Add(new EngineEvent("war", $"{war.Name}: вступление третьей стороной, отсчёт перезапущен"));
     }
 
@@ -434,10 +492,24 @@ public sealed class GameEngine
             return events;
         }
 
+        var sideCap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
+        var room = sideCap - side.Mobilized;
+        if (room <= 0)
+        {
+            events.Add(new EngineEvent("warn", $"Лимит войск в зоне «{war.Name}» достигнут: {side.Mobilized}/{sideCap}"));
+            return events;
+        }
+        var wanted = count;
+        if (count > room)
+        {
+            count = room;
+            events.Add(new EngineEvent("warn", $"Лимит зоны {sideCap}: свободно {room}, отправлено {count} из {wanted} (UC-06/08)"));
+        }
+
         from.Army -= count;
         side.Mobilized += count;
-        world.Log("war", $"UC-08 · Подкрепление в {war.Name}: +{count} солдат из «{from.Name}» ({(adjacent ? "смежная территория" : "аэропорт")})");
-        events.Add(new EngineEvent("war", $"Подкрепление отправлено: +{count} ({war.Name})"));
+        world.Log("war", $"UC-08 · Подкрепление в {war.Name}: +{count} солдат из «{from.Name}» → {side.Mobilized}/{sideCap} в зоне ({(adjacent ? "смежная территория" : "аэропорт")})");
+        events.Add(new EngineEvent("war", $"Подкрепление отправлено: +{count} ({war.Name}) → {side.Mobilized}/{sideCap}"));
         world.Bump();
         return events;
         }
@@ -836,6 +908,12 @@ public sealed class GameEngine
                 mine[i].Visited = true;
                 war.SideOf(playerId)!.Score++;
             }
+            if (n > 0)
+            {
+                var side = war.SideOf(playerId)!;
+                var cap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
+                side.Mobilized = Math.Min(cap, side.Mobilized + n * WarPolicy.PointSoldiers);
+            }
             W.Bump();
         }
     }
@@ -886,6 +964,8 @@ public sealed class GameEngine
     }
 
     public int ArmyLimitOf(Territory t) => ArmyPolicy.ArmyLimitFor(AreaKm2(t));
+
+    public int WarSideCapOf(War war) => WarPolicy.SideTroopCap(war.ZoneAreaKm2);
 
     private Territory? OwnTerritoryCovering(Guid playerId, GeoPoint p) =>
         W.Territories.FirstOrDefault(t => t.OwnerId == playerId && _geo.CoversPoint(PartsAsShapes(t), p));

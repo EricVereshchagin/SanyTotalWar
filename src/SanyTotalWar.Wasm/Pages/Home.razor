@@ -362,7 +362,7 @@
                     ? 0
                     : (int)Math.Max(0, (w.LastJoinAtGameTime + WarPolicy.JoinRestart - world.GameNow).TotalMinutes);
                 wars.Add(new WarVm(
-                    w.Id, w.ContextTerritoryId, w.Name, w.ZoneAreaKm2, sides, minutesLeft,
+                    w.Id, w.ContextTerritoryId, w.Name, w.ZoneAreaKm2, Engine.WarSideCapOf(w), sides, minutesLeft,
                     w.Points.Count(p => p.OwnerSidePlayerId == meId && p.Visited),
                     w.PointsPerCycle * Math.Max(1, w.CyclesGenerated),
                     mySide is not null, mySide?.Mobilized ?? 0,
@@ -403,6 +403,7 @@
                         .Select(v => new FrontSideVm(v.Name, v.Color, v.Mob, v.Me)).ToList(),
                     members.Select(m => m.MinutesLeft).Min(),
                     members.Sum(m => m.MyMob),
+                    members.Where(m => m.IAmSide && !m.Ended).Sum(m => m.SideCap),
                     members.Sum(m => m.MyPoints),
                     members.Sum(m => m.PointsPossible),
                     members, group.Count > 1));
