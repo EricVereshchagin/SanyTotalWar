@@ -17,3 +17,6 @@ Thumbs.db
 ## Tooling
 *.log
 TestResults/
+
+## AI
+.kilo/
