@@ -936,6 +936,133 @@ html, body {
     animation-duration: 1.9s;
 }
 
+/* ---------- map soldiers: idle garrisons + battle groups ---------- */
+
+.sol-wrap { background: transparent; border: none; overflow: visible; pointer-events: none; }
+
+.sol-group {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    column-gap: 2px;
+    row-gap: 2px;
+}
+
+.sol {
+    display: inline-block;
+    width: 18px;
+    height: 30px;
+    filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.8));
+}
+.sol svg { width: 100%; height: 100%; display: block; }
+
+/* slight pose variation for a "living" rank */
+.sol:nth-child(2n) svg { transform: rotate(1.7deg) translateY(-0.5px); }
+.sol:nth-child(3n) svg { transform: rotate(-1.5deg) translateY(0.5px); }
+
+/* idle garrison: micro-breathing, staggered per sprite */
+.sol-idle .sol { animation: solStand 2.6s ease-in-out infinite; }
+.sol-idle .sol:nth-child(2n) { animation-delay: 0.4s; }
+.sol-idle .sol:nth-child(3n) { animation-delay: 0.9s; }
+.sol-idle .sol:nth-child(4n) { animation-duration: 3.2s; }
+@keyframes solStand {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-2px); }
+}
+
+/* roaming peace-time garrison (marker wanders in JS): running bob instead of standing */
+.sol-roam .sol { animation: solJog 0.5s ease-in-out infinite; }
+.sol-roam .sol:nth-child(2n) { animation-delay: 0.17s; }
+.sol-roam .sol:nth-child(3n) { animation-delay: 0.33s; }
+.sol-roam .sol:nth-child(4n) { animation-duration: 0.58s; }
+@keyframes solJog {
+    0%, 100% { transform: translateY(0) rotate(-2deg); }
+    50% { transform: translateY(-2.5px) rotate(2deg); }
+}
+/* running left: mirror the whole clump (silhouette faces right); badge stays readable */
+.sol-faceL .sol-group { transform: scaleX(-1); }
+.sol-faceL .sol-badge { transform: scaleX(-1); }
+
+/* battle: two sides facing each other around the clash sparks */
+.sol-side {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: center;
+    justify-content: center;
+    column-gap: 2px;
+    row-gap: 2px;
+    max-width: 100px;
+}
+/* right side mirrored at container level: sprites face the center,
+   the lunge animation reads as charging inward automatically */
+.sol-side-b { transform: scaleX(-1); }
+.sol-side-b .sol-badge { transform: scaleX(-1); }
+
+.sol-side .sol { animation: solLunge 0.8s ease-in-out infinite; }
+.sol-side .sol:nth-child(2n) { animation-delay: 0.35s; }
+.sol-side .sol:nth-child(3n) { animation-delay: 0.55s; }
+@keyframes solLunge {
+    0%, 70%, 100% { transform: translateX(0) rotate(0deg); }
+    30% { transform: translateX(6px) rotate(2deg); }
+}
+
+.sol-clash {
+    font-style: normal;
+    font-size: 22px;
+    line-height: 1;
+    color: #fff;
+    text-shadow: 0 0 10px rgba(198, 242, 78, 0.9), 0 0 22px rgba(255, 90, 78, 0.7);
+    animation: solSpark 0.8s ease-in-out infinite;
+}
+@keyframes solSpark {
+    0%, 100% { transform: scale(0.55); opacity: 0.2; }
+    30% { transform: scale(1.3); opacity: 1; }
+    55% { transform: scale(0.8); opacity: 0.5; }
+}
+
+/* over-cap badge: mini mono chip, muted */
+.sol-badge {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-data);
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: 99px;
+    background: rgba(10, 15, 12, 0.88);
+    border: 1px solid var(--line);
+    color: var(--ink-dim);
+}
+
+/* ---------- 3D-солдатики (three.js): canvas поверх карты ---------- */
+/* 2D-стили выше не трогать — это фолбэк, если WebGL/GLB недоступны */
+
+.sol3d-canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 450; /* выше overlayPane (400, полигоны), ниже markerPane (600, бейджи/✦) */
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 0.15s ease;
+}
+.sol3d-canvas.hidden { opacity: 0; }
+
+/* DOM-бейдж «×N» над 3D-группкой (маркер-контейнер, глиф — .sol-badge) */
+.sol3d-badge {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    pointer-events: none;
+}
+
 /* ---------- РјРѕРґР°Р»СЊРЅС‹Р№ Р±СЂРёС„РёРЅРі ---------- */
 
 .modal-back {

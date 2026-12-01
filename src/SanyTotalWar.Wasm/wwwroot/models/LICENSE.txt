@@ -1,0 +1,16 @@
+3D soldier figurine assets
+==========================
+
+soldier.glb
+  Title:    "SWAT" (rigged, animated low-poly soldier, ~5.4k tris, 24 clips
+            incl. Idle / Idle_Neutral / Run / Walk / Punch_* / Gun_Shoot)
+  Author:   Quaternius (https://quaternius.com, https://twitter.com/quaternius)
+  Source:   Poly Pizza — https://poly.pizza/m/Btfn3G5Xv4
+            (raw file: https://static.poly.pizza/713f6535-f4f3-4367-a4c6-ced126ae0936.glb)
+  License:  CC0 1.0 Universal — Public Domain
+            https://creativecommons.org/publicdomain/zero/1.0/
+  Retrieved: 2026-12-01. Unmodified.
+
+Note: the GLB was verified to contain no external resources or textures
+(all materials are flat base-color), so redistribution under CC0 covers the
+file in full.
