@@ -1040,6 +1040,29 @@ html, body {
     color: var(--ink-dim);
 }
 
+/* ---------- 3D-солдатики (three.js): canvas поверх карты ---------- */
+/* 2D-стили выше не трогать — это фолбэк, если WebGL/GLB недоступны */
+
+.sol3d-canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 450; /* выше overlayPane (400, полигоны), ниже markerPane (600, бейджи/✦) */
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 0.15s ease;
+}
+.sol3d-canvas.hidden { opacity: 0; }
+
+/* DOM-бейдж «×N» над 3D-группкой (маркер-контейнер, глиф — .sol-badge) */
+.sol3d-badge {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    pointer-events: none;
+}
+
 /* ---------- РјРѕРґР°Р»СЊРЅС‹Р№ Р±СЂРёС„РёРЅРі ---------- */
 
 .modal-back {

@@ -411,9 +411,11 @@
     // дифф по сигнатуре состава: DOM-группа живёт, пока состав не изменился
     // (пересоздание сбрасывало бы CSS-анимации на каждом тике)
 
-    const soldIndex = new Map(); // key -> { marker, sig, pos }
+    const soldIndex = new Map(); // key -> { marker, sig, pos } (2D-маркеры / DOM-бейджи 3D-слоя)
     let soldState = null;        // last rendered state — for resync on pan/zoom (culling)
     const SOLD_MIN_ZOOM = 14;    // ниже этого зума группы нечитаемы и перекрываются
+    let sold3DOn = false;        // активен ли сейчас 3D-слой (soldiers3d.js)
+    const sold3dKeys = new Set();// живые 3D-группки (их ведёт модуль, не soldIndex)
 
     // badgeN === undefined — старое поведение (бейдж при n > CAP, боевой путь);
     // badgeN > 0 — показать бейдж ×badgeN (гарнизонная группка j=0 при n > CAP)
@@ -565,9 +567,13 @@
         const dt = soldTs ? Math.min(0.08, (ts - soldTs) / 1000) : 0.016;
         soldTs = ts;
         const zoom = map.getZoom();
+        const S3 = sold3DOn ? window.sanySoldiers3D : null;
         for (const [key, w] of soldWander) {
-            const e = soldIndex.get(key);
-            if (!e) { soldWander.delete(key); continue; } // срезан цуллингом/keep-диффом
+            // срезан цуллингом/keep-диффом (в 3D группы живёт модуль, не soldIndex)
+            if (sold3DOn ? !sold3dKeys.has(key) : !soldIndex.has(key)) {
+                soldWander.delete(key);
+                continue;
+            }
             w.dir += (w.rnd() * 2 - 1) * 1.1 * dt;                     // плавные рысканья
             if (w.rnd() < dt * 0.5) w.dir += (w.rnd() * 2 - 1) * 1.6;   // изредка резкая смена курса
             const latR = w.pt[0] * DEG2RAD;
@@ -583,6 +589,11 @@
                 if (!soldInsideAny(w.t, nx)) nx = w.pt; // в углу — пропускаем тик
             }
             w.pt = nx;
+            if (S3) { // 3D: dir в экранных координатах = экранному пеленгу (0 = вверх, по ч.)
+                S3.setPos(key, nx, w.dir * 180 / Math.PI);
+                continue;
+            }
+            const e = soldIndex.get(key);
             e.marker.setLatLng(nx);
             e.pos = nx;
             const face = Math.sin(w.dir) < 0; // силуэт смотрит вправо; бег влево — зеркалим группку
@@ -616,17 +627,42 @@
         soldIndex.set(key, { marker: marker, sig: sig, pos: pos });
     }
 
+    // высота фигурки в px по зуму — та же кривая, что в soldiers3d.js (для разметки боёвки)
+    function figPx3D(zoom) {
+        const t = Math.min(1, Math.max(0, (zoom - SOLD_MIN_ZOOM) / 4));
+        return 14 + 16 * t * t * (3 - 2 * t);
+    }
+
+    function badgeHtml(n) {
+        return `<div class="sol3d-badge"><b class="sol-badge">\u00d7${n}</b></div>`;
+    }
+
     function renderSoldiers(state) {
         soldState = state;
+        const S = window.sanySoldiers3D;
+        const use3D = !!(S && S.available());
         if (map.getZoom() < SOLD_MIN_ZOOM) {
             // на обзоре весь мир: группы нечитаемы, а Leaflet не режет маркеры сам
             gSold.clearLayers();
             soldIndex.clear();
             soldWander.clear();
+            sold3dKeys.clear();
+            if (use3D) S.syncGroups([]);
+            sold3DOn = use3D;
             return;
+        }
+        if (use3D !== sold3DOn) {
+            // смена слоя: старые DOM-маркеры убираем, точки бега (w.pt) переживают переход
+            sold3DOn = use3D;
+            gSold.clearLayers();
+            soldIndex.clear();
+            sold3dKeys.clear();
+            if (use3D) S.syncGroups([]);
         }
         const vis = map.getBounds().pad(0.2);
         const keep = new Set();
+        const sides3d = [];
+        const garr3d = [];
 
         for (const t of state.territories) {
             const army = Math.max(0, Math.round(t.army || 0));
@@ -663,9 +699,20 @@
                 keep.add(key);
                 const cnt = base + (j < rem ? 1 : 0);
                 const badgeN = (j === 0 && badgeFlag) ? n : 0;
-                // позиция НЕ в sig (её ведёт бег); atWar в sig: состав разметки (стоять/бежать) меняется
-                soldSync(key, pt, `g|${t.color}|${j}|${cnt}|${badgeFlag}|${t.atWar ? 1 : 0}`,
-                    () => solIdleHtml(t.color, cnt, badgeN, !t.atWar), [72, 48]);
+                if (!use3D) {
+                    // позиция НЕ в sig (её ведёт бег); atWar в sig: состав разметки (стоять/бежать) меняется
+                    soldSync(key, pt, `g|${t.color}|${j}|${cnt}|${badgeFlag}|${t.atWar ? 1 : 0}`,
+                        () => solIdleHtml(t.color, cnt, badgeN, !t.atWar), [72, 48]);
+                } else {
+                    sold3dKeys.add(key);
+                    garr3d.push({
+                        key, latlng: pt, count: cnt, color: t.color,
+                        state: t.atWar ? 'idle' : 'roam',
+                        // стойка — лицом к зрителю (как 2D-силуэт) с детерминированным разворотом; бег — по направлению
+                        yaw: wp ? wp.dir * 180 / Math.PI : 180 + (soldRand(key + ':f')() * 2 - 1) * 25,
+                        badge: badgeN
+                    });
+                }
             }
         }
 
@@ -676,8 +723,48 @@
             if (!c || !vis.contains(c)) continue;
             const key = 'w:' + w.id;
             keep.add(key);
-            const sig = 'w|' + sides.map(s => `${s.color},${soldUp(s.mob)}`).join(';');
-            soldSync(key, c, sig, () => solFightHtml(sides), [320, 110]);
+            if (!use3D) {
+                const sig = 'w|' + sides.map(s => `${s.color},${soldUp(s.mob)}`).join(';');
+                soldSync(key, c, sig, () => solFightHtml(sides), [320, 110]);
+                continue;
+            }
+            // 3D: стороны — отдельные группки лицом к центру зоны (lunge внутрь модуля);
+            // искра «✦» остаётся DOM-маркером — текст/глиф читаемее, WebGL не грузит
+            const cp = map.latLngToContainerPoint(c);
+            const fp = figPx3D(map.getZoom());
+            soldSync(key, c, `k|${w.id}`, () => '<div class="sol-group"><b class="sol-clash">\u2726</b></div>', [40, 40]);
+            const lsi = [], rsi = [];
+            sides.forEach((s, i) => (i % 2 === 0 ? lsi : rsi).push(s));
+            const addSide = (arr, dir) => {
+                for (let k = 0; k < arr.length; k++) {
+                    const s = arr[k], nS = soldUp(s.mob);
+                    const off = 28 + 1.5 * fp + k * (24 + 2.2 * fp);
+                    const sp = L.point(cp.x + dir * off, cp.y);
+                    const ll = map.containerPointToLatLng(sp);
+                    const yaw = Math.atan2(cp.x - sp.x, sp.y - cp.y) * 180 / Math.PI;
+                    sides3d.push({
+                        key: `${key}:${dir > 0 ? 'r' : 'l'}${k}`, latlng: [ll.lat, ll.lng],
+                        count: Math.min(nS, SOLDIER_CAP), color: s.color, state: 'fight',
+                        yaw, badge: nS > SOLDIER_CAP ? nS : 0
+                    });
+                }
+            };
+            addSide(lsi, -1);
+            addSide(rsi, 1);
+        }
+
+        if (use3D) {
+            const descs = sides3d.concat(garr3d); // бой в приоритете бюджета фигурок
+            const dropped = new Set(S.syncGroups(descs, keep) || []);
+            for (const d of descs) {
+                // бейдж «×N»: сверх CAP или когда модуль не дал группке бюджет
+                const bn = dropped.has(d.key) ? d.count : d.badge;
+                if (bn > 0) {
+                    const bkey = d.key + ':b';
+                    keep.add(bkey);
+                    soldSync(bkey, d.latlng, `b|${bn}`, () => badgeHtml(bn), [64, 44]);
+                }
+            }
         }
 
         for (const key of Array.from(soldIndex.keys())) {
@@ -685,6 +772,9 @@
             gSold.removeLayer(soldIndex.get(key).marker);
             soldIndex.delete(key);
             soldWander.delete(key);
+        }
+        for (const key of Array.from(sold3dKeys)) {
+            if (!keep.has(key)) sold3dKeys.delete(key); // сам дифф и убой групп — в модуле
         }
 
         if (soldWander.size && !soldRaf) {
@@ -833,6 +923,16 @@
             gSold = gTerr();
             gFx = gTerr();
 
+            // 3D-слой фигурок (js/soldiers3d.js, ES-модуль): готов позже/никегда —
+            // слушатель 'sanySoldiers3DReady' досинхронит; при отказе остаётся 2D-путь
+            const S0 = window.sanySoldiers3D;
+            if (S0) S0.init(map);
+            window.addEventListener('sanySoldiers3DReady', () => {
+                const S = window.sanySoldiers3D;
+                if (S && map) S.init(map);
+                if (soldState && !zoomingNow) renderSoldiers(soldState);
+            });
+
             const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19,
                 attribution: '© OpenStreetMap contributors',
@@ -904,10 +1004,17 @@
             map.on('zoomstart', () => {
                 zoomingNow = true;
                 el.classList.add('zooming');
+                const S = window.sanySoldiers3D;
+                if (S && sold3DOn) S.setVisible(false); // канвас гаснет на время трансформ-анимации
             });
             map.on('zoomend', () => {
                 zoomingNow = false;
                 el.classList.remove('zooming');
+                const S = window.sanySoldiers3D;
+                if (S && sold3DOn) {
+                    if (soldState) renderSoldiers(soldState); // пересинхрон: масштаб/бюджет на новом зуме
+                    S.setVisible(true);
+                }
                 // применяем последнее состояние, отложенное из-за зума
                 if (renderPending) {
                     const s = renderPending;

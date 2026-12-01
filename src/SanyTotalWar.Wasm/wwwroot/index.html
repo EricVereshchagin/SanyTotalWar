@@ -30,6 +30,15 @@
     </div>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="js/mapInterop.js"></script>
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "./lib/three/three.module.min.js",
+            "three/addons/": "./lib/three/"
+        }
+    }
+    </script>
+    <script type="module" src="js/soldiers3d.js"></script>
     <script src="_framework/blazor.webassembly.js"></script>
 </body>
 
