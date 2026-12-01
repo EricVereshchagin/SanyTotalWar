@@ -36,17 +36,18 @@ else
         @if (Front.Merged && ShowActions)
         {
             var splitPreview = FrontPreview;
-            <div class="war-actions front-reinforce">
-                <select @bind="FrontFrom">
-                    <option value="">Откуда…</option>
-                    @foreach (var o in _options)
-                    {
-                        <option value="@o.TerritoryId">@o.Name (@o.Army @(o.Adjacent ? "· смежная" : "· аэропорт"))</option>
-                    }
-                </select>
-                <input type="number" min="1" step="1" @bind="FrontCount" placeholder="N" />
-                <button class="btn war" disabled="@(!CanSendToFront)" @onclick="SendToFront">ПОДКРЕПЛЕНИЕ НА ФРОНТ</button>
-            </div>
+            @if (FrontSource is { Army: > 0 } src)
+            {
+                <div class="war-src">@src.Name · армия @src.Army · @(src.Adjacent ? "смежная" : "через аэропорт")</div>
+                <div class="war-actions front-reinforce">
+                    <input type="number" min="1" step="1" max="@src.Army" @bind="FrontCount" placeholder="N" />
+                    <button class="btn war" disabled="@(!CanSendToFront)" @onclick="SendToFront">ПОДКРЕПЛЕНИЕ НА ФРОНТ</button>
+                </div>
+            }
+            else
+            {
+                <div class="war-src miss">Нет смежной территории или аэропорта с войсками</div>
+            }
             @if (!string.IsNullOrEmpty(splitPreview))
             {
                 <div class="war-hint">@splitPreview</div>
@@ -89,7 +90,6 @@ else
 
     private bool _expanded;
 
-    private Guid FrontFrom { get; set; }
     private int FrontCount { get; set; } = 50;
 
     private List<(WarVm War, ReinforceOption Option)> _scan = new();
@@ -109,20 +109,19 @@ else
         _options = FrontReinforcement.Merge(_scan);
     }
 
-    private ReinforceOption? FrontSource => _options.FirstOrDefault(o => o.TerritoryId == FrontFrom);
+    private ReinforceOption? FrontSource => FrontReinforcement.PickSource(_options);
 
     private bool CanSendToFront =>
-        FrontFrom != Guid.Empty &&
-        FrontSource is { } o &&
+        FrontSource is { Army: > 0 } o &&
         FrontCount > 0 && FrontCount <= o.Army;
 
     private string FrontPreview
     {
         get
         {
-            if (FrontSource is not { } o || FrontCount <= 0 || FrontCount > o.Army) return "";
+            if (FrontSource is not { Army: > 0 } o || FrontCount <= 0 || FrontCount > o.Army) return "";
             var feasible = _scan
-                .Where(p => p.Option.TerritoryId == FrontFrom && FrontReinforcement.CanReach(p.Option))
+                .Where(p => p.Option.TerritoryId == o.TerritoryId && FrontReinforcement.CanReach(p.Option))
                 .Select(p => p.War)
                 .ToList();
             var shares = FrontReinforcement.SplitByArea(feasible, FrontCount);
@@ -136,6 +135,9 @@ else
 
     private void Toggle() => _expanded = !_expanded;
 
-    private void SendToFront() =>
-        Ui.PushToasts(FrontReinforcement.SendToFront(Engine, Ui.MeId, Front, FrontFrom, FrontCount));
+    private void SendToFront()
+    {
+        if (FrontSource is not { Army: > 0 } src) return;
+        Ui.PushToasts(FrontReinforcement.SendToFront(Engine, Ui.MeId, Front, src.TerritoryId, Math.Min(FrontCount, src.Army)));
+    }
 }

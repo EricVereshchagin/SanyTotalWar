@@ -192,6 +192,24 @@ foreach (var o in opts) Console.WriteLine($"   opt: {o.Name} army={o.Army} dist=
 var best = opts.First(o => o.Adjacent || o.HasAirport);
 Report(meId, engine.SendReinforcements(meId, warObj.Id, best.TerritoryId, Math.Min(30, best.Army)));
 
+// UC-13: аэропорт + переброска войск (TransferTroops/TransferOptions)
+Console.WriteLine("\n== UC-13 airport transfer ==");
+Report(meId, engine.AddTrack(meId, RingAt(3300, -500, 150, 41))); // третья земля: источник отказа без аэропорта
+var own = world.TerritoriesOf(meId).ToList();
+Console.WriteLine($"   own territories: {own.Count}");
+home.Army = engine.ArmyLimitOf(home) + 1000; // ровно на аэропорт, чтобы не оставлять армию выше лимита
+Report(meId, engine.Build(meId, home.Id, BuildingType.Airport));
+var other = own.First(t => t.Id != home.Id);
+other.Army = Math.Min(other.Army, engine.ArmyLimitOf(other) / 2);
+var tOpts = engine.TransferOptions(meId, home.Id);
+foreach (var o in tOpts) Console.WriteLine($"   target: {o.Name} army={o.Army}/{o.Limit} airport={o.HasAirport}");
+Console.WriteLine($"   contains {other.Name}: {tOpts.Any(o => o.TerritoryId == other.Id)} (источник исключён: {!tOpts.Any(o => o.TerritoryId == home.Id)})");
+var srcBefore = home.Army; var dstBefore = other.Army;
+Report(meId, engine.TransferTroops(meId, home.Id, other.Id, 120));
+Console.WriteLine($"   {home.Name} {srcBefore}->{home.Army}, {other.Name} {dstBefore}->{other.Army} {(other.Army == dstBefore + 120 && home.Army == srcBefore - 120 ? "OK" : "FAIL")}");
+var noAir = own.Where(t => !t.HasBuilding(BuildingType.Airport)).ToList();
+Report(meId, engine.TransferTroops(meId, noAir[0].Id, noAir[1].Id, 10)); // отказ: аэропорта нет ни у одной
+
 // UC-09: отступление с потерей 50%
 Console.WriteLine("\n== UC-09 retreat ==");
 Report(meId, engine.Retreat(meId, warObj.Id, Math.Max(1, warObj.SideOf(meId)!.Mobilized / 2)));

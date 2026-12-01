@@ -135,7 +135,7 @@
                 }
                 else if (Sel is not null)
                 {
-                    <TerritoryCard Terr="Sel"/>
+                    <TerritoryCard Terr="Sel" TransferTargets="TransferTargets" DoTransfer="DoTransfer"/>
                 }
             }
         </div>
@@ -624,6 +624,17 @@
             SelectedWarId = warId;
         }
 
+        _vm = BuildSnapshot();
+        await PushMap();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public List<TransferOption> TransferTargets(Guid fromId) => Engine.TransferOptions(Ui.MeId, fromId);
+
+    public async Task DoTransfer(Guid fromId, Guid toId, int count)
+    {
+        var events = Engine.TransferTroops(Ui.MeId, fromId, toId, count);
+        Ui.PushToasts(events);
         _vm = BuildSnapshot();
         await PushMap();
         await InvokeAsync(StateHasChanged);

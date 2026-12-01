@@ -11,6 +11,8 @@ public sealed record EngineEvent(string Kind, string Message);
 
 public sealed record ReinforceOption(Guid TerritoryId, string Name, int Army, double DistanceM, bool Adjacent, bool HasAirport);
 
+public sealed record TransferOption(Guid TerritoryId, string Name, int Army, int Limit, bool HasAirport);
+
 public sealed class GameEngine
 {
     public const double MinLoopAreaM2 = 900;
@@ -954,6 +956,24 @@ public sealed class GameEngine
                 options.Add(new ReinforceOption(t.Id, t.Name, t.Army, d, d <= WarPolicy.AdjacentReinforceRangeM, t.HasBuilding(BuildingType.Airport)));
             }
             return options.OrderBy(o => o.DistanceM).ToList();
+        }
+    }
+
+    /// <summary>UC-13: свои территории с местом в гарнизоне — цели переброски по воздуху (источник исключён).</summary>
+    public List<TransferOption> TransferOptions(Guid playerId, Guid fromTerritoryId)
+    {
+        var world = W;
+        lock (world.Gate)
+        {
+            var options = new List<TransferOption>();
+            foreach (var t in world.TerritoriesOf(playerId))
+            {
+                if (t.Id == fromTerritoryId) continue;
+                var limit = ArmyLimitOf(t);
+                if (t.Army >= limit) continue;
+                options.Add(new TransferOption(t.Id, t.Name, t.Army, limit, t.HasBuilding(BuildingType.Airport)));
+            }
+            return options.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
     }
 

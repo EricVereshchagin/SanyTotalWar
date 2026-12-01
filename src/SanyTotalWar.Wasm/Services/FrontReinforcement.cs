@@ -55,6 +55,9 @@ public static class FrontReinforcement
     public static List<ReinforceOption> Options(GameEngine engine, Guid playerId, FrontVm front) =>
         Merge(Scan(engine, playerId, front));
 
+    /// <summary>Автовыбор источника: Merge уже отфильтровал недостижимые и отсортировал по дистанции — берём ближайшую.</summary>
+    public static ReinforceOption? PickSource(List<ReinforceOption> merged) => merged.FirstOrDefault();
+
     /// <summary>Доли пропорционально ZoneKm2 (largest remainder), сумма ровно равна total; нулевые доли не создаются.</summary>
     public static Dictionary<Guid, int> SplitByArea(IReadOnlyList<WarVm> feasibleWars, int total)
     {

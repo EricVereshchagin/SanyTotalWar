@@ -54,6 +54,29 @@
             }
         </div>
 
+        @if (HasAirport)
+        {
+            <div class="dossier-sub">ПЕРЕБРОСКА ВОЙСК · аэропорт</div>
+            @if (Targets.Count == 0)
+            {
+                <div class="transfer-empty">Нет свободных земель для переброски</div>
+            }
+            else
+            {
+                <div class="transfer-row">
+                    <select @bind="_to">
+                        <option value="">Куда…</option>
+                        @foreach (var o in Targets)
+                        {
+                            <option value="@o.TerritoryId">@o.Name (армия @o.Army, свободно @(o.Limit - o.Army))</option>
+                        }
+                    </select>
+                    <input type="number" min="1" step="1" max="@Terr.Army" @bind="_count" placeholder="N" />
+                    <button class="btn war" disabled="@(!CanTransfer)" @onclick="Transfer">ОТПРАВИТЬ</button>
+                </div>
+            }
+        }
+
         <div class="dossier-note">
             Перетащи карточку на карту и отпусти внутри этой земли — постройка встанет в точку. Или кликни по карточке и укажи место. Отменa — Esc.
         </div>
@@ -68,6 +91,36 @@
 
 @code {
     [Parameter] public required TerrVm Terr { get; set; }
+    [Parameter] public Func<Guid, List<TransferOption>>? TransferTargets { get; set; }
+    [Parameter] public Func<Guid, Guid, int, Task>? DoTransfer { get; set; }
+
+    private string _to = "";
+    private int _count = 50;
+    private Guid? _lastTerrId;
+
+    private bool HasAirport => Terr.Buildings.Any(b => b.Type == BuildingType.Airport);
+
+    private List<TransferOption> Targets => TransferTargets?.Invoke(Terr.Id) ?? [];
+
+    private bool CanTransfer =>
+        Guid.TryParse(_to, out var toId) &&
+        Targets.Any(o => o.TerritoryId == toId) &&
+        _count > 0 && Terr.Army > 0;
+
+    protected override void OnParametersSet()
+    {
+        if (_lastTerrId == Terr.Id) return;
+        _lastTerrId = Terr.Id;
+        _to = "";
+        _count = 50;
+    }
+
+    private async Task Transfer()
+    {
+        if (DoTransfer is null || !Guid.TryParse(_to, out var toId)) return;
+        await DoTransfer(Terr.Id, toId, Math.Min(_count, Terr.Army));
+        _to = "";
+    }
 
     private string Bar => Terr.Limit > 0 ? Math.Clamp(100.0 * Terr.Army / Terr.Limit, 0, 100).ToString("0") : "0";
 

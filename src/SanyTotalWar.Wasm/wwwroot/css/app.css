@@ -392,6 +392,32 @@ html, body {
 
 .war-hint { font-size: 10px; color: var(--ink-faint); margin-top: 8px; line-height: 1.5; }
 
+/* автовыбранный источник подкрепления (WarCard/FrontCard) */
+
+.war-src {
+    display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+    font-family: var(--font-data); font-size: 10.5px; letter-spacing: 0.04em;
+    color: var(--ink-dim); margin: 6px 0;
+}
+.war-src.miss { color: var(--war-hi); }
+
+/* переброска войск через аэропорт (досье территории) */
+
+.transfer-row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 0 14px; }
+.transfer-row select, .transfer-row input {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font-family: var(--font-data);
+    font-size: 11px;
+    padding: 9px 8px;
+    min-width: 0;
+    border-radius: 8px;
+}
+.transfer-row select { flex: 1 1 140px; }
+.transfer-row input { width: 64px; }
+.transfer-empty { padding: 2px 14px 4px; font-size: 10.5px; color: var(--ink-faint); line-height: 1.5; }
+
 /* фронт (объединённая карточка смежных войн) */
 
 .war-card.front-card.merged { border-color: rgba(255, 90, 78, 0.55); box-shadow: 0 0 24px rgba(255, 90, 78, 0.10); }
