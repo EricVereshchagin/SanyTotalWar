@@ -11,7 +11,7 @@
     let lastVersion = -1;
 
     const gTerr = () => L.layerGroup().addTo(map);
-    let gTerritory, gWars, gPoints, gWalk, gTracks, gFx;
+    let gTerritory, gWars, gPoints, gWalk, gTracks, gSold, gFx;
 
     // отложенный рендер: во время зум-анимации не пересоздаём векторы
     let renderPending = null;
@@ -55,6 +55,17 @@
     };
 
     const PHOS = '#c6f24e', WAR = '#ff5a4e';
+
+    // солдатики: 1 фигурка = 50 армии, кап на группу + бейдж «×N»
+    const SOLDIER_UNIT = 50, SOLDIER_CAP = 12;
+    // минималистичный силуэт (каска + винтовка), смотрит вправо, currentColor
+    const SOLDIER_SVG = "<svg viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'>"
+        + "<path d='M7.4 8.6a4.7 4.7 0 0 1 9.4 0l.9 1.3H6.4l1-1.3Z' fill='currentColor'/>"
+        + "<path d='M9.1 10.8h6l1.4 6.4H7.8l1.3-6.4Z' fill='currentColor'/>"
+        + "<path d='M9.4 17.8h1.9l-.6 4.4H8.7l.7-4.4Z' fill='currentColor'/>"
+        + "<path d='M12.9 17.8h1.9l1.4 4.4h-2l-1.3-4.4Z' fill='currentColor'/>"
+        + "<path d='M8 13.6 19.6 8.3l.8 1.6L8.8 15.2Z' fill='currentColor' opacity='.92'/>"
+        + "</svg>";
     const BLD_GLYPHS = { 'c': ['В', '#c6f24e'], 'f': ['К', '#ff5a4e'], 'a': ['А', '#5bd4e6'], 'b': ['Б', '#5fc98d'] };
 
     // векторная графика построек (как в досье, один стиль)
@@ -127,6 +138,15 @@
         const el = map.getContainer();
         const rect = el.getBoundingClientRect();
         return map.containerPointToLatLng(L.point(cx - rect.left, cy - rect.top));
+    }
+
+    // центр зоны войны: среднее точек первого кольца union-геометрии
+    function warCenterOf(w) {
+        const ring = w.rings && w.rings.length ? w.rings[0] : null;
+        if (!ring || !ring.length) return null;
+        let la = 0, ln = 0;
+        for (const p of ring) { la += p[0]; ln += p[1]; }
+        return [la / ring.length, ln / ring.length];
     }
 
     // ---- FX: анимации внутри территорий (вместо текстовых тостов) ----
@@ -238,11 +258,8 @@
         }
 
         for (const w of state.wars) {
-            const ring = w.rings && w.rings.length ? w.rings[0] : null;
-            if (!ring || !ring.length) continue;
-            let la = 0, ln = 0;
-            for (const p of ring) { la += p[0]; ln += p[1]; }
-            const c = [la / ring.length, ln / ring.length];
+            const c = warCenterOf(w);
+            if (!c) continue;
             const members = w.memberIds || [w.id];
             nowWars.add(w.id);
             nowCenters.set(w.id, c);
@@ -390,6 +407,292 @@
         }
     }
 
+    // ---- солдаты: гарнизоны территорий и боевые группы в зонах войн ----
+    // дифф по сигнатуре состава: DOM-группа живёт, пока состав не изменился
+    // (пересоздание сбрасывало бы CSS-анимации на каждом тике)
+
+    const soldIndex = new Map(); // key -> { marker, sig, pos }
+    let soldState = null;        // last rendered state — for resync on pan/zoom (culling)
+    const SOLD_MIN_ZOOM = 14;    // ниже этого зума группы нечитаемы и перекрываются
+
+    // badgeN === undefined — старое поведение (бейдж при n > CAP, боевой путь);
+    // badgeN > 0 — показать бейдж ×badgeN (гарнизонная группка j=0 при n > CAP)
+    function soldSprites(n, badgeN) {
+        let out = '';
+        for (let i = 0; i < Math.min(n, SOLDIER_CAP); i++) out += `<i class="sol">${SOLDIER_SVG}</i>`;
+        const badge = badgeN === undefined ? (n > SOLDIER_CAP ? n : 0) : badgeN;
+        if (badge > 0) out += `<b class="sol-badge">\u00d7${badge}</b>`;
+        return out;
+    }
+
+    function soldUp(c) { return Math.max(1, Math.ceil(c / SOLDIER_UNIT)); }
+
+    function solIdleHtml(color, n, badgeN, roam) {
+        return `<div class="sol-group sol-idle${roam ? ' sol-roam' : ''}" style="color:${color}">${soldSprites(n, badgeN)}</div>`;
+    }
+
+    function solFightHtml(sides) {
+        if (sides.length === 1) return solIdleHtml(sides[0].color, soldUp(sides[0].mob));
+        // 1-я сторона слева лицом в центр, 2-я справа (зеркало), 3-я/4-я — дальше от центра
+        const lefts = [], rights = [];
+        sides.forEach((s, i) => (i % 2 === 0 ? lefts : rights).push(s));
+        let html = '<div class="sol-group sol-fight">';
+        for (let i = lefts.length - 1; i >= 0; i--)
+            html += `<span class="sol-side sol-side-a" style="color:${lefts[i].color}">${soldSprites(soldUp(lefts[i].mob))}</span>`;
+        html += '<b class="sol-clash">\u2726</b>';
+        for (const s of rights)
+            html += `<span class="sol-side sol-side-b" style="color:${s.color}">${soldSprites(soldUp(s.mob))}</span>`;
+        return html + '</div>';
+    }
+
+    // детерминированный PRNG: FNV-1a хеш от seed -> mulberry32.
+    // одна и та же территория/геометрия = одна и та же последовательность точек
+    function soldRand(seed) {
+        let h = 2166136261 >>> 0;
+        const s = String(seed == null ? 'sold' : seed);
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619) >>> 0;
+        }
+        let a = h >>> 0;
+        return function () {
+            a = (a + 0x6D2B79F5) >>> 0;
+            let t = a;
+            t = Math.imul(t ^ (t >>> 15), t | 1);
+            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    // ray casting в плоскости [lat, lng] (локально — достаточно для сотен метров)
+    function soldInRing(pt, ring) {
+        let inside = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+            const yi = ring[i][0], xi = ring[i][1];
+            const yj = ring[j][0], xj = ring[j][1];
+            if ((yi > pt[0]) !== (yj > pt[0]) &&
+                pt[1] < (xj - xi) * (pt[0] - yi) / (yj - yi) + xi) inside = !inside;
+        }
+        return inside;
+    }
+
+    // часть полигона = [внешнее кольцо, ...дырки]: внутри ring 0 и вне каждой дырки
+    function soldInside(pt, part) {
+        if (!part || !part.length || !soldInRing(pt, part[0])) return false;
+        for (let i = 1; i < part.length; i++) if (soldInRing(pt, part[i])) return false;
+        return true;
+    }
+
+    // до `groups` точек внутри полигона территории: bbox внешнего кольца каждой
+    // части -> сетка 5x5 с джиттером, кандидаты в пул; слоты группок делятся
+    // между частями пропорционально пулам, внутри части — равным шагом (stride).
+    // Фолбэк: мало кандидатов -> центроид (старое поведение), нет вовсе -> [центроид].
+    function soldScatter(t, groups) {
+        const want = Math.max(1, groups);
+        const c = centroidOf(t);
+        const parts = t.parts || [];
+        const rnd = soldRand(t.id);
+        const pools = [];
+        let total = 0;
+        for (const part of parts) {
+            const outer = part && part.length ? part[0] : null;
+            if (!outer || outer.length < 3) continue; // вырожденное кольцо
+            let la0 = Infinity, la1 = -Infinity, ln0 = Infinity, ln1 = -Infinity;
+            for (const p of outer) {
+                if (p[0] < la0) la0 = p[0];
+                if (p[0] > la1) la1 = p[0];
+                if (p[1] < ln0) ln0 = p[1];
+                if (p[1] > ln1) ln1 = p[1];
+            }
+            const stLa = (la1 - la0) / 5, stLn = (ln1 - ln0) / 5;
+            const pool = [];
+            for (let gi = 0; gi < 5; gi++) {
+                for (let gj = 0; gj < 5; gj++) {
+                    const pt = [
+                        la0 + (gi + 0.5) * stLa + (rnd() * 2 - 1) * 0.35 * stLa,
+                        ln0 + (gj + 0.5) * stLn + (rnd() * 2 - 1) * 0.35 * stLn
+                    ];
+                    if (soldInside(pt, part)) pool.push(pt);
+                }
+            }
+            pools.push(pool);
+            total += pool.length;
+        }
+        if (!total) return c ? [c] : [];
+        if (total < want) {
+            const pts = [];
+            for (const p of pools) for (const pt of p) pts.push(pt);
+            if (c && pts.length < want) pts.push(c); // недобор группок закрываем центроидом
+            return pts;
+        }
+        // квота части пропорциональна кандидатам (largest remainder; left <= числа
+        // с дробным остатком, поэтому один проход по порядку остатков достаточен)
+        const exact = pools.map(p => (p.length / total) * want);
+        const take = exact.map(q => Math.floor(q));
+        let left = want - take.reduce((s, q) => s + q, 0);
+        const byRem = exact
+            .map((q, i) => [q - Math.floor(q), i])
+            .sort((x, y) => y[0] - x[0] || x[1] - y[1]);
+        for (let k = 0; k < byRem.length && left > 0; k++) {
+            const i = byRem[k][1];
+            if (take[i] < pools[i].length) { take[i]++; left--; }
+        }
+        const out = [];
+        for (let i = 0; i < pools.length; i++) {
+            const pool = pools[i], q = take[i];
+            for (let k = 0; k < q; k++) out.push(pool[Math.floor((k * pool.length) / q)]);
+        }
+        return out.length ? out : (c ? [c] : []);
+    }
+
+    // ---- бег гарнизонов: без войны группки бегают по территории в случайную сторону ----
+    // позиция вне sig: бег меняет только marker.setLatLng — DOM и CSS-анимации не сбрасываются,
+    // а soldSync на тике получает якорь = текущую точку, поэтому ветка сдвига не дёргает маркер
+    const soldWander = new Map(); // key -> { t, pt, dir, spd, face, rnd }
+    let soldRaf = 0, soldTs = 0;
+    const DEG2RAD = Math.PI / 180, M_PER_DEG = 111320;
+
+    function soldInsideAny(t, pt) {
+        for (const part of ((t && t.parts) || [])) if (soldInside(pt, part)) return true;
+        return false;
+    }
+
+    function soldWanderTick(ts) {
+        soldRaf = soldWander.size ? requestAnimationFrame(soldWanderTick) : 0;
+        if (!soldRaf) { soldTs = 0; return; }
+        if (!map || zoomingNow) return;
+        if (soldTs && ts - soldTs < 28) return; // ~35 FPS: бег плавный, DOM-записей вдвое меньше
+        const dt = soldTs ? Math.min(0.08, (ts - soldTs) / 1000) : 0.016;
+        soldTs = ts;
+        const zoom = map.getZoom();
+        for (const [key, w] of soldWander) {
+            const e = soldIndex.get(key);
+            if (!e) { soldWander.delete(key); continue; } // срезан цуллингом/keep-диффом
+            w.dir += (w.rnd() * 2 - 1) * 1.1 * dt;                     // плавные рысканья
+            if (w.rnd() < dt * 0.5) w.dir += (w.rnd() * 2 - 1) * 1.6;   // изредка резкая смена курса
+            const latR = w.pt[0] * DEG2RAD;
+            const cosLa = Math.max(0.05, Math.cos(latR));
+            const mpp = 40075016.686 * Math.abs(cosLa) / (256 * Math.pow(2, zoom));
+            const step = w.spd * dt * mpp; // скорость в px/с -> метры: один темп на любом зуме
+            let nx = [w.pt[0] + step * Math.cos(w.dir) / M_PER_DEG,
+                      w.pt[1] + step * Math.sin(w.dir) / (M_PER_DEG * cosLa)];
+            if (!soldInsideAny(w.t, nx)) {
+                w.dir += Math.PI + (w.rnd() * 2 - 1); // отскок от границы полигона
+                nx = [w.pt[0] + step * Math.cos(w.dir) / M_PER_DEG,
+                      w.pt[1] + step * Math.sin(w.dir) / (M_PER_DEG * cosLa)];
+                if (!soldInsideAny(w.t, nx)) nx = w.pt; // в углу — пропускаем тик
+            }
+            w.pt = nx;
+            e.marker.setLatLng(nx);
+            e.pos = nx;
+            const face = Math.sin(w.dir) < 0; // силуэт смотрит вправо; бег влево — зеркалим группку
+            if (face !== w.face) {
+                w.face = face;
+                const el = e.marker.getElement();
+                if (el) el.classList.toggle('sol-faceL', face);
+            }
+        }
+    }
+
+    function soldSync(key, pos, sig, buildHtml, size) {
+        let e = soldIndex.get(key);
+        if (e && e.sig === sig) {
+            if (Math.abs(e.pos[0] - pos[0]) + Math.abs(e.pos[1] - pos[1]) > 1e-5) {
+                e.marker.setLatLng(pos); // сдвиг точки (центроид/рассеивание) — без пересоздания DOM
+                e.pos = pos;
+            }
+            return;
+        }
+        if (e) gSold.removeLayer(e.marker);
+        const marker = L.marker(pos, {
+            interactive: false,
+            icon: L.divIcon({
+                className: 'sol-wrap',
+                html: buildHtml(), // строим только при пересоздании — на тиках без изменений мусора нет
+                iconSize: size,
+                iconAnchor: [size[0] / 2, size[1] / 2]
+            })
+        }).addTo(gSold);
+        soldIndex.set(key, { marker: marker, sig: sig, pos: pos });
+    }
+
+    function renderSoldiers(state) {
+        soldState = state;
+        if (map.getZoom() < SOLD_MIN_ZOOM) {
+            // на обзоре весь мир: группы нечитаемы, а Leaflet не режет маркеры сам
+            gSold.clearLayers();
+            soldIndex.clear();
+            soldWander.clear();
+            return;
+        }
+        const vis = map.getBounds().pad(0.2);
+        const keep = new Set();
+
+        for (const t of state.territories) {
+            const army = Math.max(0, Math.round(t.army || 0));
+            if (!army) continue;
+            const n = soldUp(army);
+            const groups = Math.min(4, Math.max(1, Math.ceil(Math.min(n, SOLDIER_CAP) / 3)));
+            const pts = soldScatter(t, groups);
+            if (!pts.length) continue;
+            // мин(n, CAP) спрайтов ложатся в группки ровно, остаток — в первые
+            const shown = Math.min(n, SOLDIER_CAP);
+            const base = Math.floor(shown / pts.length), rem = shown % pts.length;
+            const badgeFlag = n > SOLDIER_CAP ? 1 : 0;
+            for (let j = 0; j < pts.length; j++) {
+                let pt = pts[j];
+                const key = 't:' + t.id + ':' + j;
+                // мир: группка бегает; война зашла — стоп на текущей точке,
+                // полигон съежился-вырос мимо точки — перезапуск от якоря
+                let wp = soldWander.get(key);
+                if (wp) {
+                    wp.t = t;
+                    if (t.atWar) { pt = wp.pt; soldWander.delete(key); wp = null; }
+                    else if (!soldInsideAny(t, wp.pt)) { soldWander.delete(key); wp = null; }
+                    else pt = wp.pt;
+                }
+                if (!vis.contains(pt)) continue; // цуллинг по текущей точке группки
+                if (!wp && !t.atWar) {
+                    const rnd = soldRand(t.id + ':w' + j);
+                    wp = {
+                        t: t, pt: [pt[0], pt[1]], dir: rnd() * Math.PI * 2,
+                        spd: 14 + rnd() * 20, face: false, rnd: rnd
+                    };
+                    soldWander.set(key, wp);
+                }
+                keep.add(key);
+                const cnt = base + (j < rem ? 1 : 0);
+                const badgeN = (j === 0 && badgeFlag) ? n : 0;
+                // позиция НЕ в sig (её ведёт бег); atWar в sig: состав разметки (стоять/бежать) меняется
+                soldSync(key, pt, `g|${t.color}|${j}|${cnt}|${badgeFlag}|${t.atWar ? 1 : 0}`,
+                    () => solIdleHtml(t.color, cnt, badgeN, !t.atWar), [72, 48]);
+            }
+        }
+
+        for (const w of state.wars) {
+            const sides = (w.sides || []).filter(s => s && s.mob > 0);
+            if (!sides.length) continue;
+            const c = warCenterOf(w);
+            if (!c || !vis.contains(c)) continue;
+            const key = 'w:' + w.id;
+            keep.add(key);
+            const sig = 'w|' + sides.map(s => `${s.color},${soldUp(s.mob)}`).join(';');
+            soldSync(key, c, sig, () => solFightHtml(sides), [320, 110]);
+        }
+
+        for (const key of Array.from(soldIndex.keys())) {
+            if (keep.has(key)) continue;
+            gSold.removeLayer(soldIndex.get(key).marker);
+            soldIndex.delete(key);
+            soldWander.delete(key);
+        }
+
+        if (soldWander.size && !soldRaf) {
+            soldTs = 0;
+            soldRaf = requestAnimationFrame(soldWanderTick);
+        }
+    }
+
     // ---- рендер мира ----
 
     function render(state) {
@@ -492,6 +795,8 @@
             });
             gTracks.addLayer(line);
         }
+
+        renderSoldiers(state);
     }
 
     window.sanyMap = {
@@ -525,6 +830,7 @@
             gPoints = gTerr();
             gWalk = gTerr();
             gTracks = gTerr();
+            gSold = gTerr();
             gFx = gTerr();
 
             const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -608,6 +914,12 @@
                     renderPending = null;
                     render(s);
                 }
+            });
+
+            // вьюпорт-кулинг солдат: после панорамы/зума досинхроняем группы
+            // (moveend идёт после zoomend; дешёвый повторный дифф по тому же состоянию)
+            map.on('moveend', () => {
+                if (soldState && !zoomingNow) renderSoldiers(soldState);
             });
 
             // --- мышь: ЛКМ = маршрут, ПКМ = панорама ---

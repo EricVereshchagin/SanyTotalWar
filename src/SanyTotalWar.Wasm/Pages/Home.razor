@@ -449,6 +449,17 @@
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         var colors = world.Players.ToDictionary(p => p.Id, p => p.ColorHex);
 
+        // земли в войне: гарнизон стоит на месте (солдаты бегают только в мирное время)
+        var warTerrIds = new HashSet<Guid>();
+        foreach (var w in world.Wars)
+        {
+            if (!w.Ended) warTerrIds.Add(w.ContextTerritoryId);
+        }
+        foreach (var f in vm.Fronts)
+        {
+            foreach (var m in f.Members) warTerrIds.Add(m.TerritoryId);
+        }
+
         var territoryDtos = world.Territories.Select(t => new
         {
             id = t.Id,
@@ -459,6 +470,7 @@
             area = Math.Round(Engine.AreaKm2(t), 4),
             army = t.Army,
             limit = Engine.ArmyLimitOf(t),
+            atWar = warTerrIds.Contains(t.Id),
             selected = t.Id == Ui.SelectedTerritoryId,
             parts = t.Parts
                 .Where(p => p.Exterior.Count >= 3)
@@ -490,7 +502,13 @@
                 .Select(p => PointDto(p, vm.MyId, colors))
                 .ToList(),
             memberIds = f.Members.Select(m => m.Id).ToList(),
-            merged = f.Merged
+            merged = f.Merged,
+            sides = f.Sides
+                .Where(s => s.Mob > 0)
+                .Select(s => new { color = s.Color, mob = s.Mob, mine = s.Me })
+                .OrderByDescending(s => s.mine)
+                .ThenByDescending(s => s.mob)
+                .ToList()
         }).ToList();
 
         var frontWarIds = vm.Fronts.SelectMany(f => f.Members.Select(m => m.Id)).ToHashSet();
@@ -503,7 +521,13 @@
                 rings = RingsOf(w.ZoneParts.Select(p => p.Exterior)),
                 points = w.Points.Select(p => PointDto(p, vm.MyId, colors)).ToList(),
                 memberIds = new List<Guid> { w.Id },
-                merged = false
+                merged = false,
+                sides = w.Sides
+                    .Where(s => s.Mobilized > 0)
+                    .Select(s => new { color = s.PlayerId == vm.MyId ? "#c6f24e" : colors.GetValueOrDefault(s.PlayerId, "#999"), mob = s.Mobilized, mine = s.PlayerId == vm.MyId })
+                    .OrderByDescending(s => s.mine)
+                    .ThenByDescending(s => s.mob)
+                    .ToList()
             })
             .ToList();
 
