@@ -97,6 +97,31 @@
         return out;
     }
 
+    // У L.Polygon нет публичного contains(latlng) в Leaflet 1.x: even-odd raycast
+    // по кольцам getLatLngs() — как SVG-заливка полигона (дырки/мультиполигоны:
+    // вложенные массивы колец рекурсивно, XOR по кольцам).
+    function latlngInZone(zone, ll) {
+        if (!zone || typeof zone.getLatLngs !== 'function') return false;
+        let inside = false;
+        const walk = (coords) => {
+            if (!Array.isArray(coords) || !coords.length) return;
+            if (coords[0] && typeof coords[0].lat === 'number') {
+                let c = false;
+                for (let i = 0, j = coords.length - 1; i < coords.length; j = i++) {
+                    const yi = coords[i].lat, xi = coords[i].lng;
+                    const yj = coords[j].lat, xj = coords[j].lng;
+                    if ((yi > ll.lat) !== (yj > ll.lat) &&
+                        ll.lng < (xj - xi) * (ll.lat - yi) / (yj - yi) + xi) c = !c;
+                }
+                if (c) inside = !inside;
+                return;
+            }
+            for (const nested of coords) walk(nested);
+        };
+        walk(zone.getLatLngs());
+        return inside;
+    }
+
     // ---- трек маршрута (общее для мыши и тача) ----
 
     function startTrack() {
@@ -206,7 +231,7 @@
     function tryPlaceAt(latlng) {
         if (!placement || !dotnet) return;
         const entry = terrIndex.get(placement.terrId);
-        const inside = entry && entry.polys.some(p => p.contains(latlng));
+        const inside = entry && entry.polys.some(p => latlngInZone(p, latlng));
         if (!inside) {
             if (ghostEl) {
                 ghostEl.classList.remove('bad');
@@ -416,6 +441,12 @@
     const SOLD_MIN_ZOOM = 14;    // ниже этого зума группы нечитаемы и перекрываются
     let sold3DOn = false;        // активен ли сейчас 3D-слой (soldiers3d.js)
     const sold3dKeys = new Set();// живые 3D-группки (их ведёт модуль, не soldIndex)
+
+    // ---- драг подкреплений (только мышь): группку своей территории тащим в зону войны ----
+    const garrIndex = new Map(); // key 't:<id>:<j>' -> { terrId, cnt, mine, latlng } — видимые гарнизонные кластеры
+    const DRAG_HIT_R = 28;       // радиус хит-теста 2D-кластера, px
+    let drag = null;             // активный драг { key, terrId, cnt, startLL, lastLL, ghost, info }
+    let dragTargets = new Map(); // id единицы войны -> 'ok' | 'full' (подсветка зон при драге)
 
     // badgeN === undefined — старое поведение (бейдж при n > CAP, боевой путь);
     // badgeN > 0 — показать бейдж ×badgeN (гарнизонная группка j=0 при n > CAP)
@@ -639,6 +670,7 @@
 
     function renderSoldiers(state) {
         soldState = state;
+        garrIndex.clear(); // индекс гарнизонных кластеров для драга живёт один рендер
         const S = window.sanySoldiers3D;
         const use3D = !!(S && S.available());
         if (map.getZoom() < SOLD_MIN_ZOOM) {
@@ -699,6 +731,8 @@
                 keep.add(key);
                 const cnt = base + (j < rem ? 1 : 0);
                 const badgeN = (j === 0 && badgeFlag) ? n : 0;
+                // данные драга: кластер в обеих ветках (2D-маркер и 3D-группка)
+                garrIndex.set(key, { terrId: t.id, cnt: cnt, mine: !!t.mine, latlng: [pt[0], pt[1]] });
                 if (!use3D) {
                     // позиция НЕ в sig (её ведёт бег); atWar в sig: состав разметки (стоять/бежать) меняется
                     soldSync(key, pt, `g|${t.color}|${j}|${cnt}|${badgeFlag}|${t.atWar ? 1 : 0}`,
@@ -781,6 +815,207 @@
             soldTs = 0;
             soldRaf = requestAnimationFrame(soldWanderTick);
         }
+    }
+
+    // ---- драг подкреплений: старт / полёт / drop ----
+
+    // текущая точка группки: бег (soldWander) ведёт позицию, иначе последний рендер
+    function garrPos(key) {
+        const w = soldWander.get(key);
+        if (w && w.pt) return w.pt;
+        const e = soldIndex.get(key);
+        if (e && e.pos) return e.pos;
+        const g = garrIndex.get(key);
+        return g ? g.latlng : null;
+    }
+
+    // хит-тест своей гарнизонной группки в контейнерных пикселях:
+    // 3D — raycast модуля (только 't:'-ключи с фигурками), 2D — ближайший кластер в радиусе
+    function hitSoldierCluster(cx, cy) {
+        if (!map || map.getZoom() < SOLD_MIN_ZOOM) return null;
+        if (sold3DOn) {
+            const S = window.sanySoldiers3D;
+            const p = (S && S.pickGroup) ? S.pickGroup(cx, cy) : null;
+            if (p && p.key && p.key.indexOf('t:') === 0) {
+                const g = garrIndex.get(p.key);
+                if (g && g.mine) return { key: p.key, terrId: g.terrId, cnt: g.cnt };
+            }
+            return null;
+        }
+        let bestD = DRAG_HIT_R * DRAG_HIT_R, best = null;
+        for (const [key, g] of garrIndex) {
+            if (!g.mine) continue;
+            const pos = garrPos(key);
+            if (!pos) continue;
+            const cp = map.latLngToContainerPoint(pos);
+            const dx = cp.x - cx, dy = cp.y - cy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD) { bestD = d2; best = { key: key, terrId: g.terrId, cnt: g.cnt }; }
+        }
+        return best;
+    }
+
+    function moveDragGhost(g, clientX, clientY) {
+        g.style.left = clientX + 'px';
+        g.style.top = clientY + 'px';
+    }
+
+    function tryStartSoldierDrag(e) {
+        if (isTouch || placement || drawing || panDrag || !map || !dotnet) return false;
+        const el = map.getContainer();
+        const rect = el.getBoundingClientRect();
+        const hit = hitSoldierCluster(e.clientX - rect.left, e.clientY - rect.top);
+        if (!hit) return false;
+
+        const startLL = garrPos(hit.key);
+        const ghost = document.createElement('div');
+        ghost.className = 'sold-drag-ghost';
+        const shown = Math.min(hit.cnt, 4);
+        let html = '';
+        for (let i = 0; i < shown; i++) html += `<i class="sol">${SOLDIER_SVG}</i>`;
+        if (hit.cnt > shown) html += `<b class="sol-badge">+${hit.cnt - shown}</b>`;
+        ghost.innerHTML = html;
+        document.body.appendChild(ghost);
+        moveDragGhost(ghost, e.clientX, e.clientY);
+
+        drag = {
+            key: hit.key, terrId: hit.terrId, cnt: hit.cnt,
+            startLL: startLL ? [startLL[0], startLL[1]] : null,
+            lastLL: startLL ? [startLL[0], startLL[1]] : null,
+            ghost: ghost, info: null
+        };
+        el.classList.add('sold-dragging');
+        el.classList.remove('sold-grab');
+
+        // карта целей асинхронно: зелёный = достижима и есть место, красный = нет
+        const my = drag;
+        dotnet.invokeMethodAsync('OnReinforceDragStart', my.terrId).then(r => {
+            if (drag !== my) return;
+            my.info = r || null;
+            dragTargets = new Map();
+            for (const t of ((r && r.targets) || [])) dragTargets.set(String(t.id), t.ok ? 'ok' : 'full');
+            applyDragClasses();
+        }).catch(() => { /* drop без карты целей — движок всё проверит сам */ });
+        return true;
+    }
+
+    function applyDragClasses() {
+        if (!dragTargets.size) return;
+        for (const [id, st] of dragTargets) {
+            const z = warIndex.get(id);
+            if (!z || !z._path) continue;
+            z._path.classList.toggle('drop-ok', st === 'ok');
+            z._path.classList.toggle('drop-full', st === 'full');
+        }
+    }
+
+    function clearDragClasses() {
+        for (const z of warIndex.values()) {
+            if (!z._path) continue;
+            z._path.classList.remove('drop-ok', 'drop-full');
+        }
+        dragTargets = new Map();
+    }
+
+    function endDragVisual(d) {
+        if (d && d.ghost) d.ghost.remove();
+        if (map) map.getContainer().classList.remove('sold-dragging');
+        clearDragClasses();
+    }
+
+    // после drop не давать Leaflet-клику открыть досье: одноразовый capture-флаг
+    function armClickSuppress() {
+        const h = ev => {
+            window.removeEventListener('click', h, true);
+            clearTimeout(t);
+            ev.stopPropagation();
+            ev.preventDefault();
+        };
+        const t = setTimeout(() => window.removeEventListener('click', h, true), 350);
+        window.addEventListener('click', h, true);
+    }
+
+    // декоративный перелёт спрайтов: маркеры в gFx (панорама не рвёт траекторию),
+    // WAAPI на внутреннем элементе; фактические счётчики перерисует push состояния
+    function flySprites(fromLL, toLL, n, ms, cls) {
+        if (!map || !fromLL || !toLL || !(n > 0)) return;
+        const p0 = map.latLngToContainerPoint(fromLL);
+        const p1 = map.latLngToContainerPoint(toLL);
+        const dx = p1.x - p0.x, dy = p1.y - p0.y;
+        const k = Math.max(1, Math.min(n, SOLDIER_CAP));
+        const lift = Math.max(18, Math.min(46, Math.abs(dy) * 0.3 + 20));
+        for (let i = 0; i < k; i++) {
+            const m = L.marker(fromLL, {
+                interactive: false,
+                icon: L.divIcon({
+                    className: 'sol-wrap',
+                    html: `<i class="sol sol-fly ${cls || ''}">${SOLDIER_SVG}</i>`,
+                    iconSize: [22, 30],
+                    iconAnchor: [11, 15]
+                })
+            }).addTo(gFx);
+            const el = m.getElement();
+            const inner = el && el.querySelector('.sol-fly');
+            const jit = (i - (k - 1) / 2) * 11;
+            const done = () => { try { gFx.removeLayer(m); } catch (e) { } };
+            if (inner && inner.animate) {
+                const a = inner.animate([
+                    { transform: 'translate(0, 0) scale(1)', opacity: 1, offset: 0 },
+                    { transform: `translate(${dx * 0.5 + jit}px, ${dy * 0.5 - lift}px) scale(1.12)`, opacity: 1, offset: 0.55 },
+                    { transform: `translate(${dx}px, ${dy}px) scale(0.8)`, opacity: 0.15, offset: 1 }
+                ], { duration: ms, easing: 'ease-in-out', delay: i * 45 });
+                a.onfinish = done;
+                a.oncancel = done;
+            }
+            setTimeout(done, ms + i * 45 + 300); // страховка: WAAPI недоступен/прерван
+        }
+    }
+
+    function flyHome(d, fromLL, n, ms) {
+        const home = garrPos(d.key) || d.startLL;
+        if (fromLL && home) flySprites(fromLL, home, Math.max(1, n), ms || 600, 'fly-back');
+    }
+
+    function finishSoldierDrag(e) {
+        const d = drag;
+        drag = null;
+        const targets = dragTargets;
+        endDragVisual(d);
+        armClickSuppress();
+
+        const ll = map.mouseEventToLatLng(e);
+        // объём перетаскивания = вся группка: спрайты × SOLDIER_UNIT, clamp по армии
+        const nominal = d.cnt * SOLDIER_UNIT;
+        const count = d.info ? Math.min(nominal, d.info.army | 0) : nominal;
+
+        // цель: зона под курсором; при нескольких попаданиях приоритет у доступной
+        let unitId = null;
+        const hits = [];
+        for (const [id, z] of warIndex) if (latlngInZone(z, ll)) hits.push(id);
+        if (hits.length) unitId = hits.find(id => targets.get(id) === 'ok') || hits[0];
+
+        if (!unitId || count <= 0) { // мимо зон — только возвратный полёт
+            flyHome(d, ll, Math.ceil(count / SOLDIER_UNIT));
+            return;
+        }
+        dotnet.invokeMethodAsync('OnReinforceDrop', d.terrId, unitId, count).then(r => {
+            const sent = (r && r.sent) | 0;
+            if (sent > 0) {
+                const z = warIndex.get(unitId);
+                const c = z ? z.getBounds().getCenter() : ll;
+                flySprites(ll, c, Math.ceil(sent / SOLDIER_UNIT), 450, 'fly-in');
+            }
+            const back = count - sent;
+            if (back > 0) flyHome(d, ll, Math.ceil(back / SOLDIER_UNIT));
+        }).catch(() => flyHome(d, ll, Math.ceil(count / SOLDIER_UNIT)));
+    }
+
+    function cancelSoldierDrag() {
+        const d = drag;
+        drag = null;
+        endDragVisual(d);
+        armClickSuppress(); // кнопку ещё держат — mouseup породит click, гасим
+        flyHome(d, d.lastLL || d.startLL, d.cnt);
     }
 
     // ---- рендер мира ----
@@ -887,6 +1122,7 @@
         }
 
         renderSoldiers(state);
+        applyDragClasses(); // зоны пересобраны — подсветка целей драга наносится заново
     }
 
     window.sanyMap = {
@@ -968,10 +1204,12 @@
                 if (lastSelId) dotnet.invokeMethodAsync('OnMapClicked');
             });
 
-            // Esc: отмена установки; иначе закрыть досье
+            // Esc: отмена драга/установки; иначе закрыть досье
             document.addEventListener('keydown', e => {
                 if (e.key !== 'Escape') return;
-                if (placement) {
+                if (drag) {
+                    cancelSoldierDrag();
+                } else if (placement) {
                     stopPlacement();
                     dotnet.invokeMethodAsync('OnPlacementCancelled');
                 } else if (lastSelId) {
@@ -985,11 +1223,20 @@
                     dotnet.invokeMethodAsync('OnPlacementCancelled');
                 }
             });
+            let hoverTs = 0;
             el.addEventListener('mousemove', e => {
-                if (!ghostEl) return;
                 const rect = el.getBoundingClientRect();
-                ghostEl.style.left = (e.clientX - rect.left) + 'px';
-                ghostEl.style.top = (e.clientY - rect.top) + 'px';
+                if (ghostEl) {
+                    ghostEl.style.left = (e.clientX - rect.left) + 'px';
+                    ghostEl.style.top = (e.clientY - rect.top) + 'px';
+                    return;
+                }
+                // наведение на свою группку — курсор grab (троттлинг: в 3D хит-тест = raycast)
+                if (isTouch || drag || drawing || panDrag || placement) return;
+                const now = performance.now();
+                if (now - hoverTs < 140) return;
+                hoverTs = now;
+                el.classList.toggle('sold-grab', !!hitSoldierCluster(e.clientX - rect.left, e.clientY - rect.top));
             });
 
             // drag&drop карточек построек из досье прямо на карту
@@ -1029,9 +1276,10 @@
                 if (soldState && !zoomingNow) renderSoldiers(soldState);
             });
 
-            // --- мышь: ЛКМ = маршрут, ПКМ = панорама ---
+            // --- мышь: ЛКМ = маршрут, ПКМ = панорама; ЛКМ на своей группке = драг подкрепления ---
             el.addEventListener('mousedown', e => {
                 if (e.button === 0) {
+                    if (tryStartSoldierDrag(e)) return; // попал в солдатика — марш не начинаем
                     startTrack();
                 } else if (e.button === 2) {
                     panDrag = true;
@@ -1041,6 +1289,11 @@
             });
 
             window.addEventListener('mousemove', e => {
+                if (drag && map) {
+                    moveDragGhost(drag.ghost, e.clientX, e.clientY);
+                    drag.lastLL = map.mouseEventToLatLng(e);
+                    return;
+                }
                 if (panDrag && map) {
                     const dx = e.clientX - prevPan.x;
                     const dy = e.clientY - prevPan.y;
@@ -1052,6 +1305,10 @@
             });
 
             window.addEventListener('mouseup', e => {
+                if (drag && e.button === 0) {
+                    finishSoldierDrag(e);
+                    return;
+                }
                 if (panDrag) {
                     panDrag = false;
                     el.style.cursor = '';

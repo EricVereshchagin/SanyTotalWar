@@ -335,6 +335,7 @@ function syncGroups(descs, keep) {
         let e = groups.get(d.key);
         if (!e) {
             e = { key: d.key, latlng: [d.latlng[0], d.latlng[1]], yaw: d.yaw || 0, count: 0, state: null, color: null, dropped: false, figs: [], G: new THREE.Group() };
+            e.G.userData.sanyKey = d.key; // picking: подъём от пересечённого меша к корню группы
             groups.set(d.key, e);
             scene.add(e.G);
         }
@@ -425,5 +426,33 @@ function kick() {
     }
 }
 
-window.sanySoldiers3D = { init, available, syncGroups, setPose, setPos, setVisible };
+// ---- picking: контейнерные пиксели -> группка фигурок ----
+
+let picker = null;
+
+// Raycaster по ортокамере (NDC из container-пикселей); подъём по parent до корня
+// группы (G.userData.sanyKey). Группки без бюджета фигур (dropped) не берутся —
+// за них на карте стоит только бейдж «×N».
+function pickGroup(cx, cy) {
+    if (!ready || failed || !scene || !camera || !map) return null;
+    const el = map.getContainer();
+    const W = el.clientWidth || 1, H = el.clientHeight || 1;
+    if (!picker) picker = new THREE.Raycaster();
+    picker.setFromCamera(new THREE.Vector2((cx / W) * 2 - 1, -(cy / H) * 2 + 1), camera);
+    const hits = picker.intersectObjects(scene.children, true);
+    for (const h of hits) {
+        let o = h.object;
+        while (o) {
+            const k = o.userData && o.userData.sanyKey;
+            if (k) {
+                const e = groups.get(k);
+                return (e && !e.dropped && e.figs.length) ? { key: e.key, count: e.count } : null;
+            }
+            o = o.parent;
+        }
+    }
+    return null;
+}
+
+window.sanySoldiers3D = { init, available, syncGroups, setPose, setPos, setVisible, pickGroup };
 fireReady(); // interop может успеть зарегистрировать слушателя позже — он же дёргает init сам

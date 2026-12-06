@@ -489,7 +489,11 @@ public sealed class GameEngine
 
     // --------------------------------------------------------------- UC-08/09/13: действия игрока
 
-    public List<EngineEvent> SendReinforcements(Guid playerId, Guid warId, Guid fromTerritoryId, int count)
+    public List<EngineEvent> SendReinforcements(Guid playerId, Guid warId, Guid fromTerritoryId, int count) =>
+        SendReinforcementsDetailed(playerId, warId, fromTerritoryId, count).Events;
+
+    /// <summary>То же, что SendReinforcements, плюс фактически мобилизованное число (0 при любом отказе).</summary>
+    public (int Sent, List<EngineEvent> Events) SendReinforcementsDetailed(Guid playerId, Guid warId, Guid fromTerritoryId, int count)
     {
         var events = new List<EngineEvent>();
         var world = W;
@@ -497,14 +501,14 @@ public sealed class GameEngine
         {
         var war = world.WarById(warId);
         var from = world.TerritoryById(fromTerritoryId);
-        if (war is null || war.Ended || from is null || from.OwnerId != playerId) return events;
+        if (war is null || war.Ended || from is null || from.OwnerId != playerId) return (0, events);
         var side = war.SideOf(playerId);
-        if (side is null) return events;
+        if (side is null) return (0, events);
         count = Math.Clamp(count, 0, from.Army);
         if (count <= 0)
         {
             events.Add(new EngineEvent("warn", "Нечего отправлять"));
-            return events;
+            return (0, events);
         }
 
         var zone = ShapesOf(war.ZoneParts);
@@ -512,7 +516,7 @@ public sealed class GameEngine
         if (!adjacent && !from.HasBuilding(BuildingType.Airport))
         {
             events.Add(new EngineEvent("warn", "Территория не смежна с зоной войны (нужен аэропорт)"));
-            return events;
+            return (0, events);
         }
 
         var sideCap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
@@ -520,7 +524,7 @@ public sealed class GameEngine
         if (room <= 0)
         {
             events.Add(new EngineEvent("warn", $"Лимит войск в зоне «{war.Name}» достигнут: {side.Mobilized}/{sideCap}"));
-            return events;
+            return (0, events);
         }
         var wanted = count;
         if (count > room)
@@ -534,7 +538,7 @@ public sealed class GameEngine
         world.Log("war", $"UC-08 · Подкрепление в {war.Name}: +{count} солдат из «{from.Name}» → {side.Mobilized}/{sideCap} в зоне ({(adjacent ? "смежная территория" : "аэропорт")})");
         events.Add(new EngineEvent("war", $"Подкрепление отправлено: +{count} ({war.Name}) → {side.Mobilized}/{sideCap}"));
         world.Bump();
-        return events;
+        return (count, events);
         }
     }
 

@@ -138,6 +138,6 @@ else
     private void SendToFront()
     {
         if (FrontSource is not { Army: > 0 } src) return;
-        Ui.PushToasts(FrontReinforcement.SendToFront(Engine, Ui.MeId, Front, src.TerritoryId, Math.Min(FrontCount, src.Army)));
+        Ui.PushToasts(FrontReinforcement.SendToFront(Engine, Ui.MeId, Front, src.TerritoryId, Math.Min(FrontCount, src.Army)).Events);
     }
 }

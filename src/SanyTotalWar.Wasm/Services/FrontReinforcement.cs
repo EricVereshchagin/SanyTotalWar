@@ -100,15 +100,15 @@ public static class FrontReinforcement
 
     /// <summary>
     /// Отправка подкрепления на фронт: суммарный toast идёт первым (PushToasts показывает только первые 4 события),
-    /// далее — все события движка по каждой войне.
+    /// далее — все события движка по каждой войне. Sent — фактически мобилизовано (кламп по лимиту зоны).
     /// </summary>
-    public static List<EngineEvent> SendToFront(GameEngine engine, Guid playerId, FrontVm front, Guid fromTerritoryId, int count)
+    public static (int Sent, List<EngineEvent> Events) SendToFront(GameEngine engine, Guid playerId, FrontVm front, Guid fromTerritoryId, int count)
     {
         var events = new List<EngineEvent>();
         if (!ActiveWars(front).Any())
         {
             events.Add(new EngineEvent("warn", "На фронте нет активных войн"));
-            return events;
+            return (0, events);
         }
 
         var feasible = new List<WarVm>();
@@ -122,14 +122,14 @@ public static class FrontReinforcement
         if (feasible.Count == 0)
         {
             events.Add(new EngineEvent("warn", "Территория не смежна с зонами войн фронта (нужен аэропорт)"));
-            return events;
+            return (0, events);
         }
 
         var clamped = Math.Min(count, src!.Army);
         if (clamped <= 0)
         {
             events.Add(new EngineEvent("warn", "Нечего отправлять"));
-            return events;
+            return (0, events);
         }
 
         var engineEvents = new List<EngineEvent>();
@@ -139,13 +139,13 @@ public static class FrontReinforcement
         foreach (var war in feasible)
         {
             if (!shares.TryGetValue(war.Id, out var share)) continue;
-            var evs = engine.SendReinforcements(playerId, war.Id, fromTerritoryId, share);
+            // движок сам клампит долю по лимиту зоны и возвращает фактически отправленное (UC-08)
+            var (sentN, evs) = engine.SendReinforcementsDetailed(playerId, war.Id, fromTerritoryId, share);
             engineEvents.AddRange(evs);
-            // успех движка = событие kind=="war" (UC-08); иначе война могла завершиться между проверкой и отправкой
-            if (evs.Any(e => e.Kind == "war"))
+            if (sentN > 0)
             {
-                sent += share;
-                parts.Add(FormatShare(war, share));
+                sent += sentN;
+                parts.Add(FormatShare(war, sentN));
             }
         }
 
@@ -153,11 +153,11 @@ public static class FrontReinforcement
         {
             events.Add(new EngineEvent("warn", "Подкрепление не отправлено"));
             events.AddRange(engineEvents);
-            return events;
+            return (0, events);
         }
 
         events.Add(new EngineEvent("war", $"Подкрепление на фронт: +{sent} ({string.Join(", ", parts)})"));
         events.AddRange(engineEvents);
-        return events;
+        return (sent, events);
     }
 }

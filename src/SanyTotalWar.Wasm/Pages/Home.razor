@@ -629,6 +629,87 @@
         await InvokeAsync(StateHasChanged);
     }
 
+    /// <summary>
+    /// Старт драга подкрепления: армия территории-источника и карта целей
+    /// (единицы на карте = фронты и одиночные войны) — достижимость и остаток лимита.
+    /// </summary>
+    [JSInvokable]
+    public Task<object> OnReinforceDragStart(string terrIdStr)
+    {
+        var vm = _vm;
+        var noTargets = new { army = 0, targets = new List<object>() };
+        if (vm is null || !Guid.TryParse(terrIdStr, out var terrId))
+            return Task.FromResult<object>(noTargets);
+
+        var terr = vm.Territories.FirstOrDefault(t => t.Id == terrId);
+        if (terr is null || !terr.My)
+            return Task.FromResult<object>(noTargets);
+
+        var targets = new List<object>();
+        foreach (var front in vm.Fronts)
+        {
+            var scan = FrontReinforcement.Scan(Engine, Ui.MeId, front);
+            var reach = false;
+            var room = 0;
+            foreach (var war in FrontReinforcement.ActiveWars(front))
+            {
+                var warReach = scan.Any(p => p.War.Id == war.Id && p.Option.TerritoryId == terrId && FrontReinforcement.CanReach(p.Option));
+                if (!warReach) continue;
+                reach = true;
+                room += Math.Max(0, war.SideCap - war.MyMob);
+            }
+            targets.Add(new { id = front.Id.ToString(), ok = reach && room > 0, room });
+        }
+
+        var frontWarIds = vm.Fronts.SelectMany(f => f.Members.Select(m => m.Id)).ToHashSet();
+        foreach (var w in vm.Wars)
+        {
+            if (w.Ended || !w.IAmSide || frontWarIds.Contains(w.Id)) continue;
+            var reach = Engine.ReinforceOptions(Ui.MeId, w.Id)
+                .Any(o => o.TerritoryId == terrId && FrontReinforcement.CanReach(o));
+            var room = reach ? Math.Max(0, w.SideCap - w.MyMob) : 0;
+            targets.Add(new { id = w.Id.ToString(), ok = reach && room > 0, room });
+        }
+
+        return Task.FromResult<object>(new { army = terr.Army, targets });
+    }
+
+    /// <summary>
+    /// Drop драга: отправка подкрепления из территории в единицу (merged-фронт → SendToFront,
+    /// одиночная война → SendReinforcementsDetailed). Возвращает фактически отправленное число.
+    /// </summary>
+    [JSInvokable]
+    public async Task<object> OnReinforceDrop(string terrIdStr, string warUnitIdStr, int count)
+    {
+        var vm = _vm;
+        if (vm is null || !Guid.TryParse(terrIdStr, out var terrId) || !Guid.TryParse(warUnitIdStr, out var unitId))
+            return new { sent = 0 };
+
+        int sent;
+        List<EngineEvent> events;
+        var front = vm.Fronts.FirstOrDefault(f => f.Id == unitId);
+        if (front is { Merged: true })
+        {
+            (sent, events) = FrontReinforcement.SendToFront(Engine, Ui.MeId, front, terrId, count);
+        }
+        else if (front is not null)
+        {
+            var war = front.Members.FirstOrDefault(m => !m.Ended && m.IAmSide);
+            if (war is null) return new { sent = 0 };
+            (sent, events) = Engine.SendReinforcementsDetailed(Ui.MeId, war.Id, terrId, count);
+        }
+        else
+        {
+            (sent, events) = Engine.SendReinforcementsDetailed(Ui.MeId, unitId, terrId, count);
+        }
+
+        Ui.PushToasts(events);
+        _vm = BuildSnapshot();
+        await PushMap();
+        await InvokeAsync(StateHasChanged);
+        return new { sent };
+    }
+
     public List<TransferOption> TransferTargets(Guid fromId) => Engine.TransferOptions(Ui.MeId, fromId);
 
     public async Task DoTransfer(Guid fromId, Guid toId, int count)
