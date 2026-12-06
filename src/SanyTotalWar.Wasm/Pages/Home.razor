@@ -550,6 +550,7 @@
                 .Select(m => warsById.GetValueOrDefault(m.Id))
                 .Where(w => w is not null)
                 .SelectMany(w => w!.Points)
+                .Where(p => p.OwnerSidePlayerId == vm.MyId && !p.Visited)
                 .Select(p => PointDto(p, vm.MyId, colors))
                 .ToList(),
             memberIds = f.Members.Select(m => m.Id).ToList(),
@@ -570,7 +571,7 @@
                 id = w.Id,
                 contextTerritoryId = w.ContextTerritoryId,
                 rings = RingsOf(w.ZoneParts.Select(p => p.Exterior)),
-                points = w.Points.Select(p => PointDto(p, vm.MyId, colors)).ToList(),
+                points = w.Points.Where(p => p.OwnerSidePlayerId == vm.MyId && !p.Visited).Select(p => PointDto(p, vm.MyId, colors)).ToList(),
                 memberIds = new List<Guid> { w.Id },
                 merged = false,
                 sides = w.Sides

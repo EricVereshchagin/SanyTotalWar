@@ -98,6 +98,24 @@ Report(meId, engine.AddTrack(meId, arc));
 var mergedAfter = engine.AreaKm2(world.TerritoriesOf(meId).OrderByDescending(engine.AreaKm2).First());
 Console.WriteLine($"   largest own territory: {mergedBefore:0.000} -> {mergedAfter:0.000} km2 (дуга должна быть влита)");
 
+// Регрессия: дуга, у которой один конец (финиш) далеко в нейтрали — захвата быть не должно
+Console.WriteLine("\n== arc rejected: end on neutral land ==");
+var badArc = new List<GeoPoint>
+{
+    GeoSketch.OffsetM(capC, 0, -260),     // старт внутри «Сектор 1» — якорь есть
+    GeoSketch.OffsetM(capC, 180, 0),
+    GeoSketch.OffsetM(capC, 0, 500),      // вершина далеко за своими землями
+    GeoSketch.OffsetM(capC, -180, 0),
+    GeoSketch.OffsetM(capC, -60, -300),
+    GeoSketch.OffsetM(capC, 0, -450),     // финиш ~160 м за границей — вне допуска 60 м
+};
+var ownCountBefore = world.TerritoriesOf(meId).Count();
+var arcRejBefore = engine.AreaKm2(world.TerritoriesOf(meId).OrderByDescending(engine.AreaKm2).First());
+Report(meId, engine.AddTrack(meId, badArc));
+var ownCountAfter = world.TerritoriesOf(meId).Count();
+var arcRejAfter = engine.AreaKm2(world.TerritoriesOf(meId).OrderByDescending(engine.AreaKm2).First());
+Console.WriteLine($"   own: {ownCountBefore} -> {ownCountAfter} territories, largest: {arcRejBefore:0.000} -> {arcRejAfter:0.000} km2 {(ownCountAfter == ownCountBefore && arcRejAfter <= arcRejBefore ? "OK (захват отвергнут)" : "FAIL (дуга с одним якорем захвачена!)")}");
+
 // Автослияние смежных независимых земель (UC-04)
 Console.WriteLine("\n== coalesce adjacent own territories ==");
 var loopA = RingAt(2400, 900, 200, 31); loopA.Add(loopA[0]);

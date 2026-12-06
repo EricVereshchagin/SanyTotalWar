@@ -1029,8 +1029,10 @@
 
     // ---- рендер мира: дифф war-единиц/точек/треков (образец updateTerritories) ----
 
-    const warEntries = new Map();   // id -> { glow, zone, sig, data, pts: [{marker, sig}] }
+    const warEntries = new Map();   // id -> { glow, zone, sig, data, rawPts: [точка] }
     const trackEntries = new Map(); // sig -> L.polyline
+    const ptIndex = new Map();      // sig -> { marker, lat, lng, count } — глобальный пул звёзд/кластеров
+    const PT_CELL = 48;             // пиксельная сетка кластеризации
 
     // отпечаток единицы: memberIds (состав зон) + длина/концы колец — дешёвая строка;
     // любое расхождение → пересборка только этой единицы
@@ -1051,7 +1053,8 @@
             ':' + pts[0][0] + ',' + pts[0][1] + '~' + pts[pts.length - 1][0] + ',' + pts[pts.length - 1][1];
     }
 
-    // UC-10.5: разные иконки — своя цель (звезда), посещённая (галочка), чужая (точка)
+    // UC-10.5: иконки одиночных точек. C# фильтрует payload (только мои непосещённые),
+    // ветки visited/чужая остаются как защитный код на случай устаревших данных.
     function ptIcon(p) {
         let html, size, anchorY;
         if (p.visited) {
@@ -1072,28 +1075,80 @@
         });
     }
 
-    // точки: индексный дифф по (latlng, visited, mine, color) — существующие маркеры
-    // обновляются setIcon/setLatLng вместо пересоздания (CSS-анимации живы при unchanged)
-    function syncPoints(entry, points) {
-        const arr = entry.pts;
-        for (let i = 0; i < points.length; i++) {
-            const p = points[i];
-            const sig = p.lat + ',' + p.lng + '|' + (p.mine ? 1 : 0) + '|' + (p.visited ? 1 : 0) + '|' + p.color;
-            let slot = arr[i];
-            if (!slot) {
-                slot = { marker: L.marker([p.lat, p.lng], { interactive: false, icon: ptIcon(p) }), sig: sig };
-                gPoints.addLayer(slot.marker);
-                arr[i] = slot;
-            } else if (slot.sig !== sig) {
-                const ll = slot.marker.getLatLng();
-                if (ll.lat !== p.lat || ll.lng !== p.lng) slot.marker.setLatLng([p.lat, p.lng]);
-                slot.marker.setIcon(ptIcon(p));
-                slot.sig = sig;
+    function clusterIcon(count) {
+        const big = count >= 10;
+        const size = big ? 34 : 30;
+        return L.divIcon({
+            className: 'ctrl-wrap',
+            html: '<span class="pt-plate pt-cluster' + (big ? ' lg' : '') + '">' + count + '</span>',
+            iconSize: [size, size],
+            iconAnchor: [size / 2, size / 2]
+        });
+    }
+
+    // grid-кластеризация по пиксельной проекции: все точки всех живых war-юнитов в одну сетку;
+    // bucket из 1 точки → звезда, >1 → кластер с числом. sig стабилен: для одиночных —
+    // координаты (5 знаков, CSS-пульсация не сбрасывается между рендерами), для кластеров —
+    // ячейка + счётчик (пересобираются только при реальном изменении состава/зума)
+    function clusterPoints(zoom) {
+        const buckets = new Map(); // 'cellX,cellY' -> { latSum, lngSum, count, single }
+        for (const entry of warEntries.values()) {
+            for (const p of (entry.rawPts || [])) {
+                const pt = map.project([p.lat, p.lng], zoom);
+                const key = Math.floor(pt.x / PT_CELL) + ',' + Math.floor(pt.y / PT_CELL);
+                let b = buckets.get(key);
+                if (!b) { b = { latSum: 0, lngSum: 0, count: 0, single: p }; buckets.set(key, b); }
+                b.latSum += p.lat;
+                b.lngSum += p.lng;
+                b.count++;
+                if (b.count > 1) b.single = null;
             }
         }
-        while (arr.length > points.length) {
-            const slot = arr.pop();
-            if (slot && slot.marker) gPoints.removeLayer(slot.marker);
+        const out = [];
+        for (const [key, b] of buckets) {
+            if (b.count === 1) {
+                out.push({
+                    sig: b.single.lat.toFixed(5) + ',' + b.single.lng.toFixed(5) + '|1',
+                    lat: b.single.lat, lng: b.single.lng, count: 1, point: b.single
+                });
+            } else {
+                out.push({
+                    sig: key + '|' + b.count,
+                    lat: b.latSum / b.count, lng: b.lngSum / b.count, count: b.count, point: null
+                });
+            }
+        }
+        return out;
+    }
+
+    // единая точка входа пересборки пула: дифф по sig (новый → add, прежний sig → маркер
+    // не трогаем, лишние → removeLayer+delete). Идемпотентна: двойной вызов в одном тике — no-op.
+    function syncPointClusters() {
+        if (!map) return;
+        const alive = new Set();
+        for (const c of clusterPoints(map.getZoom())) {
+            alive.add(c.sig);
+            if (ptIndex.has(c.sig)) continue;
+            const marker = c.count === 1
+                ? L.marker([c.lat, c.lng], { interactive: false, icon: ptIcon(c.point) })
+                : L.marker([c.lat, c.lng], {
+                    interactive: true,
+                    bubblingMouseEvents: false, // клик по кластеру не должен снимать выделение территории
+                    icon: clusterIcon(c.count)
+                });
+            if (c.count > 1) {
+                marker.on('click', function () {
+                    const z = Math.min(map.getMaxZoom(), Math.round(map.getZoom()) + 2);
+                    map.setView(this.getLatLng(), z);
+                });
+            }
+            gPoints.addLayer(marker);
+            ptIndex.set(c.sig, { marker: marker, lat: c.lat, lng: c.lng, count: c.count });
+        }
+        for (const [sig, slot] of Array.from(ptIndex)) {
+            if (alive.has(sig)) continue;
+            gPoints.removeLayer(slot.marker);
+            ptIndex.delete(sig);
         }
     }
 
@@ -1160,7 +1215,7 @@
             alive.add(id);
             let entry = warEntries.get(id);
             if (!entry) {
-                entry = { glow: null, zone: null, sig: '', data: null, pts: [] };
+                entry = { glow: null, zone: null, sig: '', data: null, rawPts: [] };
                 warEntries.set(id, entry);
             }
             entry.data = w;
@@ -1180,18 +1235,20 @@
             if (entry.glow._path) entry.glow._path.classList.toggle('sel', isSel);
             if (entry.zone._path) entry.zone._path.classList.toggle('sel', isSel);
 
-            syncPoints(entry, w.points || []);
+            entry.rawPts = w.points || [];
         }
 
-        // исчезнувшие единицы (окончание/prune/переекорка): снять слои и удалить из Map
+        // исчезнувшие единицы (окончание/prune/переекорка): снять слои и удалить из Map;
+        // их точки уходят через пересчёт глобального пула ниже (rawPts больше не собирается)
         for (const [id, entry] of Array.from(warEntries)) {
             if (alive.has(id)) continue;
             if (entry.glow) gWars.removeLayer(entry.glow);
             if (entry.zone) gWars.removeLayer(entry.zone);
-            for (const slot of entry.pts) gPoints.removeLayer(slot.marker);
             warEntries.delete(id);
             warIndex.delete(id);
         }
+
+        syncPointClusters();
 
         const aliveTracks = new Set();
         for (const tr of (state.tracks || [])) {
@@ -1257,6 +1314,7 @@
             // сбрасываем всё в базовое состояние (первый render построит заново)
             terrIndex.clear();
             warEntries.clear();
+            ptIndex.clear();
             warIndex.clear();
             trackEntries.clear();
             soldIndex.clear();
@@ -1384,6 +1442,9 @@
                     renderPending = null;
                     render(s);
                 }
+                // кластеры зависят от зума, а render() early-return'ит по неизменной версии —
+                // пересобираем всегда (дифф идемпотентен: после render(s) выше это no-op)
+                syncPointClusters();
             });
 
             // вьюпорт-кулинг солдат: после панорамы/зума досинхроняем группы

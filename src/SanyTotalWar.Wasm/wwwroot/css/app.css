@@ -1232,6 +1232,15 @@ html, body {
 
 .pt-done { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
 
+/* кластер точек: бейдж с числом, клик приближает */
+.pt-cluster {
+    color: var(--phos);
+    border-color: var(--phos);
+    font: 700 13px/1 "JetBrains Mono", monospace;
+    cursor: pointer;
+}
+.pt-cluster.lg { width: 32px; height: 32px; }
+
 .pt-enemy {
     display: flex;
     align-items: center;

@@ -22,7 +22,7 @@ public sealed class GameEngine
     public const double PointCaptureRadiusM = 80;
     public const double FortressRadiusM = 500;
     public const double TouchToleranceM = 0;     // UC-04: объединение только при реальном касании/перекрытии границ
-    public const double ArcAnchorToleranceM = 60; // допустимый зазор конца дуги до своей границы
+    public const double ArcAnchorToleranceM = 60; // допустимый зазор каждого конца дуги до границы той же своей территории
     public const double MinSplitPieceM2 = 1500;
 
     private readonly IWorldRepository _repo;
@@ -92,7 +92,7 @@ public sealed class GameEngine
         AwardZoneWalkers(playerId, zoneWalks, events);
         VisitWarPoints(playerId, points, events);
 
-        // UC-01/04: петля (самопересечение или конец у начала) или дуга от границ своей земли
+        // UC-01/04: петля (самопересечение или конец у начала) или дуга: старт и финиш на одной своей земле
         GeoShape? captureShape = null;
         if (closed)
         {
@@ -187,19 +187,40 @@ public sealed class GameEngine
         var start = points[0];
         var end = points[^1];
 
-        var anchor =
-            OwnTerritoryCovering(player.Id, start) ??
-            OwnTerritoryCovering(player.Id, end) ??
-            world.TerritoriesOf(player.Id)
-                .FirstOrDefault(t => _geo.DistanceMeters(
-                    new[] { GeoShape.Simple(new List<GeoPoint> { start, start, start }) },
-                    PartsAsShapes(t)) <= ArcAnchorToleranceM) ??
-            world.TerritoriesOf(player.Id)
-                .FirstOrDefault(t => _geo.DistanceMeters(
-                    new[] { GeoShape.Simple(new List<GeoPoint> { end, end, end }) },
-                    PartsAsShapes(t)) <= ArcAnchorToleranceM);
+        bool Anchored(GeoPoint p, List<GeoShape> shapes)
+        {
+            if (_geo.CoversPoint(shapes, p)) return true;
+            var probe = GeoShape.Simple(new List<GeoPoint> { p, p, p });
+            return _geo.DistanceMeters(new[] { probe }, shapes) <= ArcAnchorToleranceM;
+        }
 
-        if (anchor is null) return false;
+        // Дуга принимается только когда ОБА конца якорятся к ОДНОЙ И ТОЙ ЖЕ своей территории
+        // (внутри неё или не дальше ArcAnchorToleranceM от её границы).
+        // Ровно один конец (или концы на разных землях) — не дуга: «мост»/обрезок не захватывает.
+        Territory? anchor = null;
+        var startAnchored = false;
+        var endAnchored = false;
+        foreach (var t in world.TerritoriesOf(player.Id))
+        {
+            var shapes = PartsAsShapes(t);
+            var s = Anchored(start, shapes);
+            var e = Anchored(end, shapes);
+            if (s) startAnchored = true;
+            if (e) endAnchored = true;
+            if (s && e)
+            {
+                anchor = t;
+                break;
+            }
+        }
+
+        if (anchor is null)
+        {
+            if (startAnchored || endAnchored)
+                error = new EngineEvent("warn",
+                    "Дуга не принята: маршрут должен начинаться и заканчиваться на одной своей территории");
+            return false;
+        }
 
         var ring = points.ToList();
         ring.Add(ring[0]);
