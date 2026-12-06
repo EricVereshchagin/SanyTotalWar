@@ -376,6 +376,7 @@ function syncGroups(descs, keep) {
     for (const key of Array.from(groups.keys())) {
         if (!live.has(key)) disposeGroup(groups.get(key));
     }
+    if (!figureCount) clearCanvas(); // групп не осталось: цикл умрёт, в буфере встал бы застывший кадр
     kick();
     return dropped;
 }
@@ -397,7 +398,7 @@ function setPos(key, latlng, yawDeg) {
 function setVisible(on) {
     visible = !!on;
     if (canvas) canvas.classList.toggle('hidden', !visible);
-    if (visible) { tsPrev = 0; kick(); }
+    if (visible) { tsPrev = 0; if (!raf) clearCanvas(); kick(); } // цикл мог умереть при скрытом канвасе — не показывать старый кадр
 }
 
 // ---- кадр: позиция/рысканье пересчитываются каждый кадр, синхронно с панорамой ----
@@ -434,6 +435,13 @@ function kick() {
         tsPrev = 0;
         raf = requestAnimationFrame(frame);
     }
+}
+
+// Один рендер пустой сцены: alpha:true + автоочистка делают канвас полностью
+// прозрачным — вместо застывшего кадра в буфере. Легален и при visible=false
+// (это только CSS-opacity), страж на renderer нужен до init/после teardown.
+function clearCanvas() {
+    if (renderer && scene && camera) renderer.render(scene, camera);
 }
 
 // ---- picking: контейнерные пиксели -> группка фигурок ----
