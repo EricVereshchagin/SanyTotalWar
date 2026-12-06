@@ -100,7 +100,12 @@
 
     private bool HasAirport => Terr.Buildings.Any(b => b.Type == BuildingType.Airport);
 
-    private List<TransferOption> Targets => TransferTargets?.Invoke(Terr.Id) ?? [];
+    // скан целей вне render-пути: переисчисляется при (смене территории, bump мира)
+    private List<TransferOption> _targets = new();
+    private Guid _tgtTerrId;
+    private long _tgtVersion;
+
+    private List<TransferOption> Targets => _targets;
 
     private bool CanTransfer =>
         Guid.TryParse(_to, out var toId) &&
@@ -109,10 +114,16 @@
 
     protected override void OnParametersSet()
     {
-        if (_lastTerrId == Terr.Id) return;
-        _lastTerrId = Terr.Id;
-        _to = "";
-        _count = 50;
+        if (_lastTerrId != Terr.Id)
+        {
+            _lastTerrId = Terr.Id;
+            _to = "";
+            _count = 50;
+        }
+        if (_tgtTerrId == Terr.Id && _tgtVersion == Terr.WorldVersion) return;
+        _tgtTerrId = Terr.Id;
+        _tgtVersion = Terr.WorldVersion;
+        _targets = TransferTargets?.Invoke(Terr.Id) ?? [];
     }
 
     private async Task Transfer()

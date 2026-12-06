@@ -12,6 +12,7 @@
 @inject IWorldRepository Repository
 @inject IGeometryService Geo
 @inject UiState Ui
+@inject ReinforceCache Scans
 @inject IJSRuntime Js
 @implements IDisposable
 
@@ -155,7 +156,19 @@
     private string? _pendingPayload;
     private Dictionary<Guid, List<double[][]>> _frontRings = new();
     private long _pushedVersion = -1;
+    private Guid? _pushedSel;
+    private Guid? _pushedSelWar;
     private CancellationTokenSource? _cts;
+    private long _frontsCacheVersion = -1;
+    private List<FrontGeo> _frontsCache = new();
+
+    // сериализация payload — статическая конфигурация (new JsonSerializerOptions на каждый вызов запрещён)
+    private static readonly JsonSerializerOptions PayloadOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    // геометрия фронтов (группировка/union/rings) неизменна до bump мира:
+    // пересчёт раз на версию, на пульсах переиспользуется (MinutesLeft — арифметика)
+    private sealed record FrontGeo(Guid AnchorId, List<Guid> MemberIds, double ZoneKm2, List<double[][]> Rings);
+
     private string? OpenPanel { get; set; }
     private bool IsDossierOpen => SelectedFront is not null || SelectedWar is not null || Sel is not null;
     private WorldVm? Vm => _vm;
@@ -305,7 +318,7 @@
                 Ui.TickToasts();
                 _vm = BuildSnapshot();
                 await InvokeAsync(StateHasChanged);
-                if (_vm is not null && _vm.Version != _pushedVersion && _pendingPayload is not null)
+                if (_pendingPayload is not null)
                     await PushMap();
             }
             catch (OperationCanceledException)
@@ -328,17 +341,24 @@
             const string mineColor = "#c6f24e";
             var meId = Ui.MeId;
             var me = world.PlayerById(meId)!;
+            var version = world.Version;
+
+            // O(T×W) LINQ-счёт на территорию → один проход по активным войнам
+            var warCountByContext = new Dictionary<Guid, int>();
+            foreach (var w in world.ActiveWars)
+                warCountByContext[w.ContextTerritoryId] = warCountByContext.GetValueOrDefault(w.ContextTerritoryId) + 1;
+
             var terrs = new List<TerrVm>();
             foreach (var t in world.Territories)
             {
                 var owner = world.PlayerById(t.OwnerId);
-                var activeWars = world.ActiveWars.Count(w => w.ContextTerritoryId == t.Id);
                 terrs.Add(new TerrVm(
                     t.Id, t.Name, t.OwnerId, owner?.Name ?? "?",
                     t.OwnerId == meId ? mineColor : owner?.ColorHex ?? "#999",
                     t.OwnerId == meId, Engine.AreaKm2(t), Engine.ArmyLimitOf(t), t.Army,
                     t.Buildings.Select(b => BuildingCatalog.All[b.Type]).ToList(),
-                    activeWars, t.Id == Ui.SelectedTerritoryId));
+                    warCountByContext.GetValueOrDefault(t.Id), t.Id == Ui.SelectedTerritoryId,
+                    version));
             }
 
             var wars = new List<WarVm>();
@@ -366,26 +386,47 @@
                     w.Points.Count(p => p.OwnerSidePlayerId == meId && p.Visited),
                     w.PointsPerCycle * Math.Max(1, w.CyclesGenerated),
                     mySide is not null, mySide?.Mobilized ?? 0,
-                    w.Ended, w.WinnerId is null ? null : world.PlayerById(w.WinnerId.Value)?.Name, w.EndReason));
+                    w.Ended, w.WinnerId is null ? null : world.PlayerById(w.WinnerId.Value)?.Name, w.EndReason,
+                    version));
+            }
+
+            // дорогие NTS-геометрии фронта (GroupPlayerWars/Union/AreaKm2/rings) — раз на bump мира
+            if (_frontsCacheVersion != version)
+            {
+                _frontsCache = new();
+                foreach (var group in WarFronts.GroupPlayerWars(world, Geo, meId))
+                {
+                    var zoneShapes = group
+                        .SelectMany(w => w.ZoneParts.Select(p => new GeoShape(p.Exterior, p.Holes)))
+                        .ToList();
+                    var union = Geo.Union(zoneShapes);
+                    _frontsCache.Add(new FrontGeo(
+                        group[0].Id,
+                        group.Select(w => w.Id).ToList(),
+                        Geo.AreaKm2(union),
+                        RingsOf(union.Select(s => s.Exterior))));
+                }
+                _frontsCacheVersion = version;
             }
 
             var fronts = new List<FrontVm>();
-            _frontRings = new Dictionary<Guid, List<double[][]>>();
+            var frontRings = new Dictionary<Guid, List<double[][]>>();
             var vmById = wars.ToDictionary(w => w.Id);
-            foreach (var group in WarFronts.GroupPlayerWars(world, Geo, meId))
+            var liveById = world.Wars.ToDictionary(w => w.Id);
+            foreach (var fg in _frontsCache)
             {
-                var members = group.Select(w => vmById[w.Id]).ToList();
-                var anchor = group[0];
-
-                var zoneShapes = group
-                    .SelectMany(w => w.ZoneParts.Select(p => new GeoShape(p.Exterior, p.Holes)))
+                if (!liveById.TryGetValue(fg.AnchorId, out var anchor)) continue;
+                var members = fg.MemberIds
+                    .Where(id => vmById.TryGetValue(id, out var m) && !m.Ended)
+                    .Select(id => vmById[id])
                     .ToList();
-                var union = Geo.Union(zoneShapes);
-                _frontRings[anchor.Id] = RingsOf(union.Select(s => s.Exterior));
+                if (members.Count == 0) continue;
+                frontRings[fg.AnchorId] = fg.Rings;
 
                 var agg = new Dictionary<Guid, (string Name, string Color, int Mob, bool Me)>();
-                foreach (var w in group)
+                foreach (var id in fg.MemberIds)
                 {
+                    if (!liveById.TryGetValue(id, out var w)) continue;
                     foreach (var s in w.Sides)
                     {
                         var p = world.PlayerById(s.PlayerId);
@@ -398,7 +439,7 @@
                 }
 
                 fronts.Add(new FrontVm(
-                    anchor.Id, anchor.Name, Geo.AreaKm2(union),
+                    fg.AnchorId, anchor.Name, fg.ZoneKm2,
                     agg.Values.OrderByDescending(v => v.Mob)
                         .Select(v => new FrontSideVm(v.Name, v.Color, v.Mob, v.Me)).ToList(),
                     members.Select(m => m.MinutesLeft).Min(),
@@ -406,13 +447,14 @@
                     members.Where(m => m.IAmSide && !m.Ended).Sum(m => m.SideCap),
                     members.Sum(m => m.MyPoints),
                     members.Sum(m => m.PointsPossible),
-                    members, group.Count > 1));
+                    members, fg.MemberIds.Count > 1, version));
             }
+            _frontRings = frontRings;
 
             var myTerrs = terrs.Where(t => t.My).ToList();
 
             var vm = new WorldVm(
-                world.Version, world.GameNow, terrs, wars, fronts,
+                version, world.GameNow, terrs, wars.Take(80).ToList(), fronts,
                 world.JournalSnapshot().Select(j => new JournalVm(j.GameTime, j.Kind, j.Message)).ToList(),
                 myTerrs.Sum(t => t.Army),
                 myTerrs.Sum(t => t.AreaKm2),
@@ -420,7 +462,13 @@
                 meId,
                 fronts.Count);
 
-            _pendingPayload = BuildPayloadCore(world, vm);
+            // payload дорог (JSON + геометрия) — строим лениво: только bump мира или смена выделения
+            if (version != _pushedVersion ||
+                Ui.SelectedTerritoryId != _pushedSel ||
+                SelectedWarId != _pushedSelWar)
+                _pendingPayload = BuildPayloadCore(world, vm);
+            else
+                _pendingPayload = null;
             return vm;
         }
     }
@@ -430,6 +478,8 @@
         var payload = _pendingPayload;
         if (payload is null || _vm is null) return;
         _pushedVersion = _vm.Version;
+        _pushedSel = Ui.SelectedTerritoryId;
+        _pushedSelWar = SelectedWarId;
         _pendingPayload = null;
         try
         {
@@ -446,8 +496,9 @@
 
     private string BuildPayloadCore(World world, WorldVm vm)
     {
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var options = PayloadOptions;
         var colors = world.Players.ToDictionary(p => p.Id, p => p.ColorHex);
+        var warsById = world.Wars.ToDictionary(w => w.Id);
 
         // земли в войне: гарнизон стоит на месте (солдаты бегают только в мирное время)
         var warTerrIds = new HashSet<Guid>();
@@ -496,7 +547,7 @@
             contextTerritoryId = f.Members[0].TerritoryId,
             rings = _frontRings.GetValueOrDefault(f.Id) ?? new List<double[][]>(),
             points = f.Members
-                .Select(m => world.WarById(m.Id))
+                .Select(m => warsById.GetValueOrDefault(m.Id))
                 .Where(w => w is not null)
                 .SelectMany(w => w!.Points)
                 .Select(p => PointDto(p, vm.MyId, colors))
@@ -645,10 +696,12 @@
         if (terr is null || !terr.My)
             return Task.FromResult<object>(noTargets);
 
+        Scans.Prune(vm.Wars.Select(w => w.Id).ToHashSet());
+
         var targets = new List<object>();
         foreach (var front in vm.Fronts)
         {
-            var scan = FrontReinforcement.Scan(Engine, Ui.MeId, front);
+            var scan = Scans.Scan(Engine, Ui.MeId, front);
             var reach = false;
             var room = 0;
             foreach (var war in FrontReinforcement.ActiveWars(front))
@@ -665,7 +718,7 @@
         foreach (var w in vm.Wars)
         {
             if (w.Ended || !w.IAmSide || frontWarIds.Contains(w.Id)) continue;
-            var reach = Engine.ReinforceOptions(Ui.MeId, w.Id)
+            var reach = Scans.Options(Engine, Ui.MeId, w.Id, vm.Version)
                 .Any(o => o.TerritoryId == terrId && FrontReinforcement.CanReach(o));
             var room = reach ? Math.Max(0, w.SideCap - w.MyMob) : 0;
             targets.Add(new { id = w.Id.ToString(), ok = reach && room > 0, room });

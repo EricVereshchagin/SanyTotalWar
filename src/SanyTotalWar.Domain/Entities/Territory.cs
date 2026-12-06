@@ -13,6 +13,9 @@ public sealed class Territory
     public Guid Id { get; init; } = Guid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public Guid OwnerId { get; set; }
+    // Геометрия меняется ТОЛЬКО присваиванием нового списка (GameEngine.ToParts):
+    // кэш площади/лимита в GameEngine инвалидируется по reference-идентичности Parts,
+    // in-place мутации Parts приведут к устаревшему кэшу.
     public List<TerritoryPart> Parts { get; set; } = new();
     public int Army { get; set; }
     public List<Building> Buildings { get; set; } = new();

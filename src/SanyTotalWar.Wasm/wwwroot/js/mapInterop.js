@@ -46,6 +46,8 @@
     let seenWars = new Set();      // id единиц отображения (фронт = id якоря)
     let seenWarMembers = new Map();// id -> [memberIds] активных войн единицы
     let lastWarCenters = new Map();// id -> [lat,lng]
+    let prevAllMembers = new Set();// все memberIds прошлой версии — персистентный Set
+                                   // вместо O(M²) concat по seenWarMembers при ре-анкоре фронта
 
     // UC-10.5: иконки точек — своя цель, посещённая, чужая
     const PT_SVG = {
@@ -291,14 +293,14 @@
             nowMembers.set(w.id, members);
             if (fxPrimed) {
                 // известны все войны, входившие в прошлые единицы (фронт переекорился
-                // после окончания якорной войны — это не новая война)
+                // после окончания якорной войны — это не новая война): для существующей
+                // единицы — её прошлый состав, для новой — персистентный Set всех id
                 let known = seenWarMembers.get(w.id);
-                if (!known) {
-                    known = [];
-                    for (const ids of seenWarMembers.values()) known = known.concat(ids);
-                }
+                const isNew = known
+                    ? members.some(m => known.indexOf(m) < 0)
+                    : members.some(m => !prevAllMembers.has(m));
                 // залп: новая война появилась во фронт/список (состав зон статичен)
-                if (members.some(m => !known.includes(m))) {
+                if (isNew) {
                     fxMarker(c[0], c[1],
                         '<div class="fx fx-war"><i></i><i></i><i></i><b></b><s>⚔</s></div>', 3400);
                 }
@@ -321,6 +323,8 @@
         seenWars = nowWars;
         seenWarMembers = nowMembers;
         lastWarCenters = nowCenters;
+        prevAllMembers = new Set();
+        for (const ids of nowMembers.values()) for (const m of ids) prevAllMembers.add(m);
         fxPrimed = true;
     }
 
@@ -900,6 +904,11 @@
     }
 
     function applyDragClasses() {
+        // зоны теперь переиспользуются между render — снимаем старую подсветку
+        // со всех живых зон и наносим актуальную карту целей
+        for (const en of warEntries.values()) {
+            if (en.zone && en.zone._path) en.zone._path.classList.remove('drop-ok', 'drop-full');
+        }
         if (!dragTargets.size) return;
         for (const [id, st] of dragTargets) {
             const z = warIndex.get(id);
@@ -1018,7 +1027,113 @@
         flyHome(d, d.lastLL || d.startLL, d.cnt);
     }
 
-    // ---- рендер мира ----
+    // ---- рендер мира: дифф war-единиц/точек/треков (образец updateTerritories) ----
+
+    const warEntries = new Map();   // id -> { glow, zone, sig, data, pts: [{marker, sig}] }
+    const trackEntries = new Map(); // sig -> L.polyline
+
+    // отпечаток единицы: memberIds (состав зон) + длина/концы колец — дешёвая строка;
+    // любое расхождение → пересборка только этой единицы
+    function unitSig(w) {
+        const rings = w.rings || [];
+        let s = (w.memberIds || []).join(',');
+        for (const r of rings) {
+            if (!r.length) { s += '|0'; continue; }
+            s += '|' + r.length + ':' + r[0][0] + ',' + r[0][1] + '~' + r[r.length - 1][0] + ',' + r[r.length - 1][1];
+        }
+        return s;
+    }
+
+    function trackSig(tr) {
+        const pts = tr.pts || [];
+        if (!pts.length) return '';
+        return (tr.color || '') + (tr.loop ? 'L' : '') + pts.length +
+            ':' + pts[0][0] + ',' + pts[0][1] + '~' + pts[pts.length - 1][0] + ',' + pts[pts.length - 1][1];
+    }
+
+    // UC-10.5: разные иконки — своя цель (звезда), посещённая (галочка), чужая (точка)
+    function ptIcon(p) {
+        let html, size, anchorY;
+        if (p.visited) {
+            html = `<span class="pt-plate pt-done" style="color:${p.color}">${PT_SVG.done}</span>`;
+            size = 20; anchorY = 20;
+        } else if (p.mine) {
+            html = `<span class="pt-plate pt-mine">${PT_SVG.mine}</span>`;
+            size = 30; anchorY = 28;
+        } else {
+            html = `<span class="pt-enemy" style="border-color:${p.color}"><i></i></span>`;
+            size = 16; anchorY = 16;
+        }
+        return L.divIcon({
+            className: 'ctrl-wrap',
+            html: html,
+            iconSize: [size, size],
+            iconAnchor: [size / 2, anchorY / 2]
+        });
+    }
+
+    // точки: индексный дифф по (latlng, visited, mine, color) — существующие маркеры
+    // обновляются setIcon/setLatLng вместо пересоздания (CSS-анимации живы при unchanged)
+    function syncPoints(entry, points) {
+        const arr = entry.pts;
+        for (let i = 0; i < points.length; i++) {
+            const p = points[i];
+            const sig = p.lat + ',' + p.lng + '|' + (p.mine ? 1 : 0) + '|' + (p.visited ? 1 : 0) + '|' + p.color;
+            let slot = arr[i];
+            if (!slot) {
+                slot = { marker: L.marker([p.lat, p.lng], { interactive: false, icon: ptIcon(p) }), sig: sig };
+                gPoints.addLayer(slot.marker);
+                arr[i] = slot;
+            } else if (slot.sig !== sig) {
+                const ll = slot.marker.getLatLng();
+                if (ll.lat !== p.lat || ll.lng !== p.lng) slot.marker.setLatLng([p.lat, p.lng]);
+                slot.marker.setIcon(ptIcon(p));
+                slot.sig = sig;
+            }
+        }
+        while (arr.length > points.length) {
+            const slot = arr.pop();
+            if (slot && slot.marker) gPoints.removeLayer(slot.marker);
+        }
+    }
+
+    function rebuildUnit(id, w) {
+        const latlngs = ringsToLatLngs(w.rings, []);
+        const glow = L.polygon(latlngs, {
+            stroke: false,
+            fillColor: WAR,
+            fillOpacity: 0.16,
+            interactive: false,   // зоны не перехватывают клики территорий
+            className: 'war-glow'
+        });
+        const zone = L.polygon(latlngs, {
+            color: WAR,
+            weight: 2.5,
+            dashArray: '9 7',
+            fillOpacity: 0.08,
+            interactive: true,
+            bubblingMouseEvents: false,
+            className: 'war-zone'
+        });
+        // обработчик вешается один раз при создании; id стабилен в замыкании,
+        // данные читаются из entry.data (обновляется каждый render) — без устаревших w
+        zone.on('click', e => {
+            if (placement) {
+                tryPlaceAt(e.latlng);
+                return;
+            }
+            const en = warEntries.get(id);
+            const d = en && en.data;
+            dotnet.invokeMethodAsync(
+                'OnWarClicked',
+                String(d ? d.contextTerritoryId : ''),
+                id
+            );
+        });
+        gWars.addLayer(glow);
+        gWars.addLayer(zone);
+        return { glow: glow, zone: zone };
+    }
 
     function render(state) {
         if (!map) return;
@@ -1035,82 +1150,55 @@
         lastSelId = selId;
         lastSelWarId = selWar;
 
-        gWars.clearLayers();
-        warIndex.clear();
-        gPoints.clearLayers();
-        gTracks.clearLayers();
-
         ensurePhotoPattern();
         updateTerritories(state);
         spawnFx(state);
 
+        const alive = new Set();
         for (const w of state.wars) {
-            const latlngs = ringsToLatLngs(w.rings, []);
-            const glow = L.polygon(latlngs, {
-                stroke: false,
-                fillColor: WAR,
-                fillOpacity: 0.16,
-                interactive: false,   // зоны не перехватывают клики территорий
-                className: 'war-glow'
-            });
-            const zone = L.polygon(latlngs, {
-                color: WAR,
-                weight: 2.5,
-                dashArray: '9 7',
-                fillOpacity: 0.08,
-                interactive: true,
-                bubblingMouseEvents: false,
-                className: 'war-zone'
-            });
-            warIndex.set(String(w.id), zone);
-            zone.on('click', e => {
-                if (placement) {
-                    tryPlaceAt(e.latlng);
-                    return;
-                }
-
-                dotnet.invokeMethodAsync(
-                    'OnWarClicked',
-                    String(w.contextTerritoryId),
-                    String(w.id)
-                );
-            });
-            gWars.addLayer(glow);
-            gWars.addLayer(zone);
-
-            if (String(w.id) === selWar) {
-                if (glow._path) glow._path.classList.add('sel');
-                if (zone._path) zone._path.classList.add('sel');
+            const id = String(w.id);
+            alive.add(id);
+            let entry = warEntries.get(id);
+            if (!entry) {
+                entry = { glow: null, zone: null, sig: '', data: null, pts: [] };
+                warEntries.set(id, entry);
             }
+            entry.data = w;
 
-            for (const p of (w.points || [])) {
-                // UC-10.5: разные иконки — своя цель (звезда), посещённая (галочка), чужая (точка)
-                let html, size, anchorY;
-                if (p.visited) {
-                    html = `<span class="pt-plate pt-done" style="color:${p.color}">${PT_SVG.done}</span>`;
-                    size = 20; anchorY = 20;
-                } else if (p.mine) {
-                    html = `<span class="pt-plate pt-mine">${PT_SVG.mine}</span>`;
-                    size = 30; anchorY = 28;
-                } else {
-                    html = `<span class="pt-enemy" style="border-color:${p.color}"><i></i></span>`;
-                    size = 16; anchorY = 16;
-                }
-                const m = L.marker([p.lat, p.lng], {
-                    interactive: false,
-                    icon: L.divIcon({
-                        className: 'ctrl-wrap',
-                        html: html,
-                        iconSize: [size, size],
-                        iconAnchor: [size / 2, anchorY / 2]
-                    })
-                });
-                gPoints.addLayer(m);
+            const sig = unitSig(w);
+            if (sig !== entry.sig) {
+                if (entry.glow) gWars.removeLayer(entry.glow);
+                if (entry.zone) gWars.removeLayer(entry.zone);
+                const fresh = rebuildUnit(id, w);
+                entry.glow = fresh.glow;
+                entry.zone = fresh.zone;
+                entry.sig = sig;
             }
+            warIndex.set(id, entry.zone); // hit-тест дропа/подсветка работают и на переиспользованных зонах
+
+            const isSel = id === selWar;
+            if (entry.glow._path) entry.glow._path.classList.toggle('sel', isSel);
+            if (entry.zone._path) entry.zone._path.classList.toggle('sel', isSel);
+
+            syncPoints(entry, w.points || []);
         }
 
+        // исчезнувшие единицы (окончание/prune/переекорка): снять слои и удалить из Map
+        for (const [id, entry] of Array.from(warEntries)) {
+            if (alive.has(id)) continue;
+            if (entry.glow) gWars.removeLayer(entry.glow);
+            if (entry.zone) gWars.removeLayer(entry.zone);
+            for (const slot of entry.pts) gPoints.removeLayer(slot.marker);
+            warEntries.delete(id);
+            warIndex.delete(id);
+        }
+
+        const aliveTracks = new Set();
         for (const tr of (state.tracks || [])) {
             if (!tr.pts || tr.pts.length < 2) continue;
+            const sig = trackSig(tr);
+            aliveTracks.add(sig);
+            if (trackEntries.has(sig)) continue;
             const line = L.polyline(tr.pts, {
                 color: tr.color,
                 weight: 3,
@@ -1119,10 +1207,16 @@
                 className: 'war-zone bot-track'
             });
             gTracks.addLayer(line);
+            trackEntries.set(sig, line);
+        }
+        for (const [sig, line] of Array.from(trackEntries)) {
+            if (aliveTracks.has(sig)) continue;
+            gTracks.removeLayer(line);
+            trackEntries.delete(sig);
         }
 
         renderSoldiers(state);
-        applyDragClasses(); // зоны пересобраны — подсветка целей драга наносится заново
+        applyDragClasses(); // зоны могут переиспользоваться — старые подсветки снимаются, наносятся актуальные
     }
 
     window.sanyMap = {
@@ -1158,6 +1252,28 @@
             gTracks = gTerr();
             gSold = gTerr();
             gFx = gTerr();
+
+            // новый набор слоёв: дифф-индексы прошлой жизни указывают на мёртвые группы —
+            // сбрасываем всё в базовое состояние (первый render построит заново)
+            terrIndex.clear();
+            warEntries.clear();
+            warIndex.clear();
+            trackEntries.clear();
+            soldIndex.clear();
+            sold3dKeys.clear();
+            soldWander.clear();
+            soldState = null;
+            seenTerr = new Map();
+            seenWars = new Set();
+            seenWarMembers = new Map();
+            lastWarCenters = new Map();
+            prevAllMembers = new Set();
+            fxPrimed = false;
+            lastVersion = -1;
+            lastSelId = null;
+            lastSelWarId = null;
+            renderPending = null;
+            photoPatternReady = false;
 
             // 3D-слой фигурок (js/soldiers3d.js, ES-модуль): готов позже/никегда —
             // слушатель 'sanySoldiers3DReady' досинхронит; при отказе остаётся 2D-путь

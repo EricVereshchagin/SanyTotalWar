@@ -1,6 +1,7 @@
 @using SanyTotalWar.Wasm.Services
 @inject UiState Ui
 @inject GameEngine Engine
+@inject ReinforceCache Scans
 
 @if (!Front.Merged && ShowActions)
 {
@@ -94,6 +95,9 @@ else
 
     private List<(WarVm War, ReinforceOption Option)> _scan = new();
     private List<ReinforceOption> _options = new();
+    private Guid _scanFrontId;
+    private long _scanVersion;
+    private bool _scanActions;
 
     private string TimerText => $"до конца: {(Front.MinutesLeft / 60)} ч {(Front.MinutesLeft % 60):00} м";
 
@@ -103,9 +107,16 @@ else
         {
             _scan = new();
             _options = new();
+            _scanFrontId = Guid.Empty;
             return;
         }
-        _scan = FrontReinforcement.Scan(Engine, Ui.MeId, Front);
+        // OnParametersSet вызывается каждый пульс (parent пересобирает FrontVm) —
+        // NTS-скан переисчисляем только при (смене фронта, bump мира, смене ShowActions)
+        if (_scanFrontId == Front.Id && _scanVersion == Front.WorldVersion && _scanActions == ShowActions) return;
+        _scanFrontId = Front.Id;
+        _scanVersion = Front.WorldVersion;
+        _scanActions = ShowActions;
+        _scan = Scans.Scan(Engine, Ui.MeId, Front);
         _options = FrontReinforcement.Merge(_scan);
     }
 

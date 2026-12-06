@@ -3,6 +3,7 @@
 @using SanyTotalWar.Wasm.Services
 @inject UiState Ui
 @inject GameEngine Engine
+@inject ReinforceCache Scans
 
 <div class="war-card @(War.IAmSide ? "mine" : "")">
     <div class="war-card-head">
@@ -32,7 +33,7 @@
     {
         <div class="war-points">Очки контроля: @War.MyPoints / @War.PointsPossible (UC-10.5)</div>
 
-        @if (Source is { } src)
+        @if (_source is { } src)
         {
             <div class="war-src">@src.Name · армия @src.Army · @(src.Adjacent ? "смежная" : "через аэропорт")</div>
         }
@@ -42,7 +43,7 @@
         }
 
         <div class="war-actions">
-            @if (Source is { } s)
+            @if (_source is { } s)
             {
                 <input type="number" min="1" step="1" max="@s.Army" @bind="ReinforceCount" placeholder="N" />
                 <button class="btn war" disabled="@(!CanReinforce)" @onclick="Reinforce">ПОДКРЕПЛЕНИЕ</button>
@@ -61,12 +62,24 @@
     private int ReinforceCount { get; set; } = 50;
     private int RetreatCount { get; set; } = 0;
 
-    private List<ReinforceOption> Options => Engine.ReinforceOptions(Ui.MeId, War.Id);
+    // NTS-скан вне render-пути: переисчисляется только при (смене войны, bump мира),
+    // опции берутся из общего ReinforceCache
+    private ReinforceOption? _source;
+    private Guid _optWarId;
+    private long _optVersion;
 
-    private ReinforceOption? Source => Options.FirstOrDefault(FrontReinforcement.CanReach);
+    protected override void OnParametersSet()
+    {
+        if (!War.IAmSide) return; // чужие войны: скан не нужен — markup читает _source только для своих
+        if (_optWarId == War.Id && _optVersion == War.WorldVersion) return;
+        _optWarId = War.Id;
+        _optVersion = War.WorldVersion;
+        var options = Scans.Options(Engine, Ui.MeId, War.Id, War.WorldVersion);
+        _source = options.FirstOrDefault(FrontReinforcement.CanReach);
+    }
 
     private bool CanReinforce =>
-        Source is { Army: > 0 } o && ReinforceCount > 0 && ReinforceCount <= o.Army;
+        _source is { Army: > 0 } o && ReinforceCount > 0 && ReinforceCount <= o.Army;
 
     private bool CanRetreat => War.MyMob > 0 && RetreatCount > 0 && RetreatCount <= War.MyMob;
 
@@ -76,7 +89,7 @@
 
     private void Reinforce()
     {
-        if (Source is not { Army: > 0 } src) return;
+        if (_source is not { Army: > 0 } src) return;
         var count = Math.Min(ReinforceCount, src.Army);
         var events = Engine.SendReinforcements(Ui.MeId, War.Id, src.TerritoryId, count);
         Ui.PushToasts(events);

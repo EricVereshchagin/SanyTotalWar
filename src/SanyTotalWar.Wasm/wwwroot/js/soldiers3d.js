@@ -276,6 +276,16 @@ function buildFigs(e, count, color, state) {
 function clearFigs(e) {
     for (const f of e.figs) {
         try { f.mixer.stopAllAction(); f.mixer.uncacheRoot(f.sk); } catch (err) { }
+        // SkeletonUtils.clone даёт каждой фигурке СВОЙ Skeleton, а renderer держит
+        // bone DataTexture на каждый скелет — без dispose память растёт с каждым дропом.
+        // Геометрии/материалы не трогаем: они шаренные (shadowGeo, matsFor-кэш).
+        f.root.traverse(o => {
+            if (!o.isSkinnedMesh || !o.skeleton) return;
+            try {
+                if (typeof o.skeleton.dispose === 'function') o.skeleton.dispose();
+                else if (o.skeleton.boneTexture) o.skeleton.boneTexture.dispose();
+            } catch (err) { }
+        });
         e.G.remove(f.root);
         figureCount--;
     }
