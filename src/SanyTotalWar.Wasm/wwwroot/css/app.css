@@ -392,6 +392,32 @@ html, body {
 
 .war-hint { font-size: 10px; color: var(--ink-faint); margin-top: 8px; line-height: 1.5; }
 
+/* автовыбранный источник подкрепления (WarCard/FrontCard) */
+
+.war-src {
+    display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+    font-family: var(--font-data); font-size: 10.5px; letter-spacing: 0.04em;
+    color: var(--ink-dim); margin: 6px 0;
+}
+.war-src.miss { color: var(--war-hi); }
+
+/* переброска войск через аэропорт (досье территории) */
+
+.transfer-row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 0 14px; }
+.transfer-row select, .transfer-row input {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    font-family: var(--font-data);
+    font-size: 11px;
+    padding: 9px 8px;
+    min-width: 0;
+    border-radius: 8px;
+}
+.transfer-row select { flex: 1 1 140px; }
+.transfer-row input { width: 64px; }
+.transfer-empty { padding: 2px 14px 4px; font-size: 10.5px; color: var(--ink-faint); line-height: 1.5; }
+
 /* фронт (объединённая карточка смежных войн) */
 
 .war-card.front-card.merged { border-color: rgba(255, 90, 78, 0.55); box-shadow: 0 0 24px rgba(255, 90, 78, 0.10); }
@@ -1063,6 +1089,33 @@ html, body {
     pointer-events: none;
 }
 
+/* ---------- драг подкреплений: ghost у курсора и перелёт спрайтов ---------- */
+
+.sold-drag-ghost {
+    position: fixed;
+    z-index: 1200; /* выше markerPane (600) и панелей — группка «в руках» */
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    transform: translate(-50%, -60%);
+    pointer-events: none;
+    color: var(--phos);
+    animation: ghostBreath 1.4s ease-in-out infinite;
+}
+.sold-drag-ghost .sol { animation: solJog 0.5s ease-in-out infinite; }
+.sold-drag-ghost .sol:nth-child(2n) { animation-delay: 0.17s; }
+.sold-drag-ghost .sol:nth-child(3n) { animation-delay: 0.33s; }
+
+/* летящий спрайт: внутренний элемент маркера, траекторию ведёт WAAPI из mapInterop */
+.sol-fly { display: block; color: var(--phos); }
+.sol-fly.fly-back { color: var(--phos-deep); }
+
+/* курсор-состояния контейнера: наведение на свою группку / активный драг */
+.leaflet-container.sold-grab,
+.leaflet-container.sold-grab .leaflet-interactive { cursor: grab; }
+.leaflet-container.sold-dragging,
+.leaflet-container.sold-dragging .leaflet-interactive { cursor: grabbing; }
+
 /* ---------- РјРѕРґР°Р»СЊРЅС‹Р№ Р±СЂРёС„РёРЅРі ---------- */
 
 .modal-back {
@@ -1119,6 +1172,24 @@ html, body {
     animation: zoneGlow 1.1s ease-in-out infinite;
 }
 
+/* драг подкреплений: зелёный = достижима и есть место до лимита, красный = нет */
+.war-zone.drop-ok {
+    stroke: var(--phos);
+    stroke-width: 4px;
+    fill: var(--phos);
+    animation: zoneDash 1.1s linear infinite, dropPulseOk 0.9s ease-in-out infinite;
+    filter: drop-shadow(0 0 10px rgba(198, 242, 78, 0.75));
+}
+.war-zone.drop-full {
+    stroke: var(--war-hi);
+    stroke-width: 4px;
+    fill: var(--war);
+    animation: zoneDash 1.1s linear infinite, dropPulseFull 0.9s ease-in-out infinite;
+    filter: drop-shadow(0 0 10px rgba(255, 90, 78, 0.7));
+}
+@keyframes dropPulseOk { 0%, 100% { fill-opacity: 0.10; } 50% { fill-opacity: 0.26; } }
+@keyframes dropPulseFull { 0%, 100% { fill-opacity: 0.08; } 50% { fill-opacity: 0.22; } }
+
 .ctrl-wrap { background: transparent; border: none; }
 
 /* UC-10.5: иконки точек */
@@ -1160,6 +1231,15 @@ html, body {
 }
 
 .pt-done { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+
+/* кластер точек: бейдж с числом, клик приближает */
+.pt-cluster {
+    color: var(--phos);
+    border-color: var(--phos);
+    font: 700 13px/1 "JetBrains Mono", monospace;
+    cursor: pointer;
+}
+.pt-cluster.lg { width: 32px; height: 32px; }
 
 .pt-enemy {
     display: flex;

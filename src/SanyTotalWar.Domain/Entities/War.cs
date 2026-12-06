@@ -44,6 +44,7 @@ public sealed class War
     public DateTime LastJoinAtGameTime { get; set; }
     public DateTime NextCycleAtGameTime { get; set; }
     public bool Ended { get; set; }
+    public DateTime EndedAtGameTime { get; set; }
     public Guid? WinnerId { get; set; }
     public string? EndReason { get; set; }
 

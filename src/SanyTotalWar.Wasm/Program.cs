@@ -15,5 +15,6 @@ builder.Services.AddSingleton<IGeometryService, NtsGeometryService>();
 builder.Services.AddSingleton<IWorldRepository, InMemoryWorldRepository>();
 builder.Services.AddSingleton<GameEngine>();
 builder.Services.AddSingleton<UiState>();
+builder.Services.AddSingleton<ReinforceCache>();
 
 await builder.Build().RunAsync();

@@ -11,6 +11,8 @@ public sealed record EngineEvent(string Kind, string Message);
 
 public sealed record ReinforceOption(Guid TerritoryId, string Name, int Army, double DistanceM, bool Adjacent, bool HasAirport);
 
+public sealed record TransferOption(Guid TerritoryId, string Name, int Army, int Limit, bool HasAirport);
+
 public sealed class GameEngine
 {
     public const double MinLoopAreaM2 = 900;
@@ -20,7 +22,7 @@ public sealed class GameEngine
     public const double PointCaptureRadiusM = 80;
     public const double FortressRadiusM = 500;
     public const double TouchToleranceM = 0;     // UC-04: объединение только при реальном касании/перекрытии границ
-    public const double ArcAnchorToleranceM = 60; // допустимый зазор конца дуги до своей границы
+    public const double ArcAnchorToleranceM = 60; // допустимый зазор каждого конца дуги до границы той же своей территории
     public const double MinSplitPieceM2 = 1500;
 
     private readonly IWorldRepository _repo;
@@ -28,6 +30,10 @@ public sealed class GameEngine
     private readonly BotDirector _bots = new();
     private readonly Random _rng = new();
     private double _hourAccumulator;
+
+    // Кэш площади/лимита территории: инвалидация по reference-идентичности t.Parts
+    // (все geometry-mutators присваивают новый список через ToParts — см. Territory.Parts).
+    private readonly Dictionary<Guid, (List<TerritoryPart> Parts, double Area, int Limit)> _areaCache = new();
 
     public GameEngine(IWorldRepository repo, IGeometryService geo)
     {
@@ -86,7 +92,7 @@ public sealed class GameEngine
         AwardZoneWalkers(playerId, zoneWalks, events);
         VisitWarPoints(playerId, points, events);
 
-        // UC-01/04: петля (самопересечение или конец у начала) или дуга от границ своей земли
+        // UC-01/04: петля (самопересечение или конец у начала) или дуга: старт и финиш на одной своей земле
         GeoShape? captureShape = null;
         if (closed)
         {
@@ -181,19 +187,40 @@ public sealed class GameEngine
         var start = points[0];
         var end = points[^1];
 
-        var anchor =
-            OwnTerritoryCovering(player.Id, start) ??
-            OwnTerritoryCovering(player.Id, end) ??
-            world.TerritoriesOf(player.Id)
-                .FirstOrDefault(t => _geo.DistanceMeters(
-                    new[] { GeoShape.Simple(new List<GeoPoint> { start, start, start }) },
-                    PartsAsShapes(t)) <= ArcAnchorToleranceM) ??
-            world.TerritoriesOf(player.Id)
-                .FirstOrDefault(t => _geo.DistanceMeters(
-                    new[] { GeoShape.Simple(new List<GeoPoint> { end, end, end }) },
-                    PartsAsShapes(t)) <= ArcAnchorToleranceM);
+        bool Anchored(GeoPoint p, List<GeoShape> shapes)
+        {
+            if (_geo.CoversPoint(shapes, p)) return true;
+            var probe = GeoShape.Simple(new List<GeoPoint> { p, p, p });
+            return _geo.DistanceMeters(new[] { probe }, shapes) <= ArcAnchorToleranceM;
+        }
 
-        if (anchor is null) return false;
+        // Дуга принимается только когда ОБА конца якорятся к ОДНОЙ И ТОЙ ЖЕ своей территории
+        // (внутри неё или не дальше ArcAnchorToleranceM от её границы).
+        // Ровно один конец (или концы на разных землях) — не дуга: «мост»/обрезок не захватывает.
+        Territory? anchor = null;
+        var startAnchored = false;
+        var endAnchored = false;
+        foreach (var t in world.TerritoriesOf(player.Id))
+        {
+            var shapes = PartsAsShapes(t);
+            var s = Anchored(start, shapes);
+            var e = Anchored(end, shapes);
+            if (s) startAnchored = true;
+            if (e) endAnchored = true;
+            if (s && e)
+            {
+                anchor = t;
+                break;
+            }
+        }
+
+        if (anchor is null)
+        {
+            if (startAnchored || endAnchored)
+                error = new EngineEvent("warn",
+                    "Дуга не принята: маршрут должен начинаться и заканчиваться на одной своей территории");
+            return false;
+        }
 
         var ring = points.ToList();
         ring.Add(ring[0]);
@@ -487,7 +514,11 @@ public sealed class GameEngine
 
     // --------------------------------------------------------------- UC-08/09/13: действия игрока
 
-    public List<EngineEvent> SendReinforcements(Guid playerId, Guid warId, Guid fromTerritoryId, int count)
+    public List<EngineEvent> SendReinforcements(Guid playerId, Guid warId, Guid fromTerritoryId, int count) =>
+        SendReinforcementsDetailed(playerId, warId, fromTerritoryId, count).Events;
+
+    /// <summary>То же, что SendReinforcements, плюс фактически мобилизованное число (0 при любом отказе).</summary>
+    public (int Sent, List<EngineEvent> Events) SendReinforcementsDetailed(Guid playerId, Guid warId, Guid fromTerritoryId, int count)
     {
         var events = new List<EngineEvent>();
         var world = W;
@@ -495,14 +526,14 @@ public sealed class GameEngine
         {
         var war = world.WarById(warId);
         var from = world.TerritoryById(fromTerritoryId);
-        if (war is null || war.Ended || from is null || from.OwnerId != playerId) return events;
+        if (war is null || war.Ended || from is null || from.OwnerId != playerId) return (0, events);
         var side = war.SideOf(playerId);
-        if (side is null) return events;
+        if (side is null) return (0, events);
         count = Math.Clamp(count, 0, from.Army);
         if (count <= 0)
         {
             events.Add(new EngineEvent("warn", "Нечего отправлять"));
-            return events;
+            return (0, events);
         }
 
         var zone = ShapesOf(war.ZoneParts);
@@ -510,7 +541,7 @@ public sealed class GameEngine
         if (!adjacent && !from.HasBuilding(BuildingType.Airport))
         {
             events.Add(new EngineEvent("warn", "Территория не смежна с зоной войны (нужен аэропорт)"));
-            return events;
+            return (0, events);
         }
 
         var sideCap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
@@ -518,7 +549,7 @@ public sealed class GameEngine
         if (room <= 0)
         {
             events.Add(new EngineEvent("warn", $"Лимит войск в зоне «{war.Name}» достигнут: {side.Mobilized}/{sideCap}"));
-            return events;
+            return (0, events);
         }
         var wanted = count;
         if (count > room)
@@ -532,7 +563,7 @@ public sealed class GameEngine
         world.Log("war", $"UC-08 · Подкрепление в {war.Name}: +{count} солдат из «{from.Name}» → {side.Mobilized}/{sideCap} в зоне ({(adjacent ? "смежная территория" : "аэропорт")})");
         events.Add(new EngineEvent("war", $"Подкрепление отправлено: +{count} ({war.Name}) → {side.Mobilized}/{sideCap}"));
         world.Bump();
-        return events;
+        return (count, events);
         }
     }
 
@@ -658,26 +689,33 @@ public sealed class GameEngine
             _hourAccumulator -= 1.0;
             HourStep();
         }
-        world.Bump();
+        // Bump только при реальном изменении мира (HourStep/мутаторы бампают сами):
+        // idle-тики не должны пушить карту каждый пульс.
         }
     }
 
     private void HourStep()
     {
         var world = W;
+        var changed = false;
 
         foreach (var war in world.ActiveWars.ToList())
         {
+            var cyclesBefore = war.CyclesGenerated;
             while (war.NextCycleAtGameTime <= world.GameNow)
             {
                 GeneratePoints(war);
                 war.NextCycleAtGameTime += WarPolicy.CyclePeriod;
             }
+            if (war.CyclesGenerated != cyclesBefore) changed = true;
 
             // UC-10.5: непосещённые точки сгорают через 12 ч игровых
             var burned = war.Points.RemoveAll(p => !p.Visited && world.GameNow - p.SpawnedAtGameTime > TimeSpan.FromHours(12));
             if (burned > 0)
+            {
                 world.Log("war", $"UC-10.5 · {war.Name}: сгорело {burned} непосещённых точек (12 ч)");
+                changed = true;
+            }
 
             var active = war.Sides.Where(s => s.Mobilized > 0).ToList();
             if (war.Sides.Count >= 2 && active.Count <= 1)
@@ -685,14 +723,18 @@ public sealed class GameEngine
                 var last = active.FirstOrDefault();
                 var winner = last?.PlayerId ?? BestSide(war).Side?.PlayerId;
                 EndWar(war, winner, last != null ? "у противников не осталось войск (UC-12)" : "все стороны обескровлены", null);
+                changed = true;
                 continue;
             }
 
+            var mobBefore = war.Sides.Sum(s => s.Mobilized);
             ApplyCombatHour(war);
+            if (war.Sides.Sum(s => s.Mobilized) != mobBefore) changed = true;
 
             if (!war.Ended && world.GameNow >= war.LastJoinAtGameTime + WarPolicy.JoinRestart)
             {
                 EndWar(war, BestSide(war).Side?.PlayerId, "истёк 24-часовой срок (UC-11)", null);
+                changed = true;
             }
         }
 
@@ -706,10 +748,21 @@ public sealed class GameEngine
             var debt = t.DecayDebt + DecayPolicy.HourlyDecay(ArmyLimitOf(t), t.HasBuilding(BuildingType.Barracks));
             var take = (int)Math.Floor(debt);
             t.DecayDebt = debt - take;
+            var before = t.Army;
             t.Army = Math.Max(0, t.Army - take);
+            if (t.Army != before) changed = true;
         }
 
+        // Purge: завершённые войны живут 24 ч игровых (досье/журнал переживают по journal),
+        // их Points растут каждый цикл — без удаления список Wars пухнёт всю сессию.
+        if (world.Wars.RemoveAll(w => w.Ended && world.GameNow - w.EndedAtGameTime >= TimeSpan.FromHours(24)) > 0)
+            changed = true;
+
+        PruneAreaCache(world);
+
         _bots.Hourly(world, this, _rng);
+
+        if (changed) world.Bump();
     }
 
     private void ApplyCombatHour(War war)
@@ -769,6 +822,7 @@ public sealed class GameEngine
     {
         var world = W;
         war.Ended = true;
+        war.EndedAtGameTime = world.GameNow;
         war.WinnerId = winnerId;
         war.EndReason = reason;
 
@@ -934,8 +988,8 @@ public sealed class GameEngine
                 var side = war.SideOf(playerId)!;
                 var cap = WarPolicy.SideTroopCap(war.ZoneAreaKm2);
                 side.Mobilized = Math.Min(cap, side.Mobilized + n * WarPolicy.PointSoldiers);
+                W.Bump();
             }
-            W.Bump();
         }
     }
 
@@ -957,6 +1011,24 @@ public sealed class GameEngine
         }
     }
 
+    /// <summary>UC-13: свои территории с местом в гарнизоне — цели переброски по воздуху (источник исключён).</summary>
+    public List<TransferOption> TransferOptions(Guid playerId, Guid fromTerritoryId)
+    {
+        var world = W;
+        lock (world.Gate)
+        {
+            var options = new List<TransferOption>();
+            foreach (var t in world.TerritoriesOf(playerId))
+            {
+                if (t.Id == fromTerritoryId) continue;
+                var limit = ArmyLimitOf(t);
+                if (t.Army >= limit) continue;
+                options.Add(new TransferOption(t.Id, t.Name, t.Army, limit, t.HasBuilding(BuildingType.Airport)));
+            }
+            return options.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+    }
+
     public double WarZoneKm2(Guid warId) =>
         W.WarById(warId) is { } w ? _geo.AreaKm2(ShapesOf(w.ZoneParts)) : 0;
 
@@ -973,7 +1045,29 @@ public sealed class GameEngine
         .Select(s => new TerritoryPart { Exterior = s.Exterior.ToList(), Holes = s.Holes.Select(h => h.ToList()).ToList() })
         .ToList();
 
-    public double AreaKm2(Territory t) => _geo.AreaKm2(PartsAsShapes(t));
+    public double AreaKm2(Territory t) => CachedGeo(t).Area;
+
+    public int ArmyLimitOf(Territory t) => CachedGeo(t).Limit;
+
+    private (List<TerritoryPart> Parts, double Area, int Limit) CachedGeo(Territory t)
+    {
+        if (_areaCache.TryGetValue(t.Id, out var hit) && ReferenceEquals(hit.Parts, t.Parts))
+            return hit;
+        var area = _geo.AreaKm2(PartsAsShapes(t));
+        var entry = (t.Parts, area, ArmyPolicy.ArmyLimitFor(area));
+        _areaCache[t.Id] = entry;
+        return entry;
+    }
+
+    // Убираем записи удалённых территорий (слияние/распад) — чистим раз в игровой час.
+    private void PruneAreaCache(World world)
+    {
+        if (_areaCache.Count <= world.Territories.Count) return;
+        var live = new HashSet<Guid>();
+        foreach (var t in world.Territories) live.Add(t.Id);
+        foreach (var id in _areaCache.Keys.ToList())
+            if (!live.Contains(id)) _areaCache.Remove(id);
+    }
 
     // площадь реального пересечения зон (м²): площадь a минус площадь a∖b;
     // в отличие от OverlapOrTouch голое касание границ даёт 0
@@ -983,8 +1077,6 @@ public sealed class GameEngine
         var rest = _geo.AreaKm2(a) - _geo.AreaKm2(_geo.Difference(a, b));
         return Math.Max(0, rest * 1e6);
     }
-
-    public int ArmyLimitOf(Territory t) => ArmyPolicy.ArmyLimitFor(AreaKm2(t));
 
     public int WarSideCapOf(War war) => WarPolicy.SideTroopCap(war.ZoneAreaKm2);
 

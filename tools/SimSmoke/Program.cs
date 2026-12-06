@@ -98,6 +98,24 @@ Report(meId, engine.AddTrack(meId, arc));
 var mergedAfter = engine.AreaKm2(world.TerritoriesOf(meId).OrderByDescending(engine.AreaKm2).First());
 Console.WriteLine($"   largest own territory: {mergedBefore:0.000} -> {mergedAfter:0.000} km2 (дуга должна быть влита)");
 
+// Регрессия: дуга, у которой один конец (финиш) далеко в нейтрали — захвата быть не должно
+Console.WriteLine("\n== arc rejected: end on neutral land ==");
+var badArc = new List<GeoPoint>
+{
+    GeoSketch.OffsetM(capC, 0, -260),     // старт внутри «Сектор 1» — якорь есть
+    GeoSketch.OffsetM(capC, 180, 0),
+    GeoSketch.OffsetM(capC, 0, 500),      // вершина далеко за своими землями
+    GeoSketch.OffsetM(capC, -180, 0),
+    GeoSketch.OffsetM(capC, -60, -300),
+    GeoSketch.OffsetM(capC, 0, -450),     // финиш ~160 м за границей — вне допуска 60 м
+};
+var ownCountBefore = world.TerritoriesOf(meId).Count();
+var arcRejBefore = engine.AreaKm2(world.TerritoriesOf(meId).OrderByDescending(engine.AreaKm2).First());
+Report(meId, engine.AddTrack(meId, badArc));
+var ownCountAfter = world.TerritoriesOf(meId).Count();
+var arcRejAfter = engine.AreaKm2(world.TerritoriesOf(meId).OrderByDescending(engine.AreaKm2).First());
+Console.WriteLine($"   own: {ownCountBefore} -> {ownCountAfter} territories, largest: {arcRejBefore:0.000} -> {arcRejAfter:0.000} km2 {(ownCountAfter == ownCountBefore && arcRejAfter <= arcRejBefore ? "OK (захват отвергнут)" : "FAIL (дуга с одним якорем захвачена!)")}");
+
 // Автослияние смежных независимых земель (UC-04)
 Console.WriteLine("\n== coalesce adjacent own territories ==");
 var loopA = RingAt(2400, 900, 200, 31); loopA.Add(loopA[0]);
@@ -191,6 +209,24 @@ var opts = engine.ReinforceOptions(meId, warObj.Id);
 foreach (var o in opts) Console.WriteLine($"   opt: {o.Name} army={o.Army} dist={o.DistanceM:0} adjacent={o.Adjacent} airport={o.HasAirport}");
 var best = opts.First(o => o.Adjacent || o.HasAirport);
 Report(meId, engine.SendReinforcements(meId, warObj.Id, best.TerritoryId, Math.Min(30, best.Army)));
+
+// UC-13: аэропорт + переброска войск (TransferTroops/TransferOptions)
+Console.WriteLine("\n== UC-13 airport transfer ==");
+Report(meId, engine.AddTrack(meId, RingAt(3300, -500, 150, 41))); // третья земля: источник отказа без аэропорта
+var own = world.TerritoriesOf(meId).ToList();
+Console.WriteLine($"   own territories: {own.Count}");
+home.Army = engine.ArmyLimitOf(home) + 1000; // ровно на аэропорт, чтобы не оставлять армию выше лимита
+Report(meId, engine.Build(meId, home.Id, BuildingType.Airport));
+var other = own.First(t => t.Id != home.Id);
+other.Army = Math.Min(other.Army, engine.ArmyLimitOf(other) / 2);
+var tOpts = engine.TransferOptions(meId, home.Id);
+foreach (var o in tOpts) Console.WriteLine($"   target: {o.Name} army={o.Army}/{o.Limit} airport={o.HasAirport}");
+Console.WriteLine($"   contains {other.Name}: {tOpts.Any(o => o.TerritoryId == other.Id)} (источник исключён: {!tOpts.Any(o => o.TerritoryId == home.Id)})");
+var srcBefore = home.Army; var dstBefore = other.Army;
+Report(meId, engine.TransferTroops(meId, home.Id, other.Id, 120));
+Console.WriteLine($"   {home.Name} {srcBefore}->{home.Army}, {other.Name} {dstBefore}->{other.Army} {(other.Army == dstBefore + 120 && home.Army == srcBefore - 120 ? "OK" : "FAIL")}");
+var noAir = own.Where(t => !t.HasBuilding(BuildingType.Airport)).ToList();
+Report(meId, engine.TransferTroops(meId, noAir[0].Id, noAir[1].Id, 10)); // отказ: аэропорта нет ни у одной
 
 // UC-09: отступление с потерей 50%
 Console.WriteLine("\n== UC-09 retreat ==");

@@ -276,6 +276,16 @@ function buildFigs(e, count, color, state) {
 function clearFigs(e) {
     for (const f of e.figs) {
         try { f.mixer.stopAllAction(); f.mixer.uncacheRoot(f.sk); } catch (err) { }
+        // SkeletonUtils.clone даёт каждой фигурке СВОЙ Skeleton, а renderer держит
+        // bone DataTexture на каждый скелет — без dispose память растёт с каждым дропом.
+        // Геометрии/материалы не трогаем: они шаренные (shadowGeo, matsFor-кэш).
+        f.root.traverse(o => {
+            if (!o.isSkinnedMesh || !o.skeleton) return;
+            try {
+                if (typeof o.skeleton.dispose === 'function') o.skeleton.dispose();
+                else if (o.skeleton.boneTexture) o.skeleton.boneTexture.dispose();
+            } catch (err) { }
+        });
         e.G.remove(f.root);
         figureCount--;
     }
@@ -335,6 +345,7 @@ function syncGroups(descs, keep) {
         let e = groups.get(d.key);
         if (!e) {
             e = { key: d.key, latlng: [d.latlng[0], d.latlng[1]], yaw: d.yaw || 0, count: 0, state: null, color: null, dropped: false, figs: [], G: new THREE.Group() };
+            e.G.userData.sanyKey = d.key; // picking: подъём от пересечённого меша к корню группы
             groups.set(d.key, e);
             scene.add(e.G);
         }
@@ -365,6 +376,7 @@ function syncGroups(descs, keep) {
     for (const key of Array.from(groups.keys())) {
         if (!live.has(key)) disposeGroup(groups.get(key));
     }
+    if (!figureCount) clearCanvas(); // групп не осталось: цикл умрёт, в буфере встал бы застывший кадр
     kick();
     return dropped;
 }
@@ -386,7 +398,7 @@ function setPos(key, latlng, yawDeg) {
 function setVisible(on) {
     visible = !!on;
     if (canvas) canvas.classList.toggle('hidden', !visible);
-    if (visible) { tsPrev = 0; kick(); }
+    if (visible) { tsPrev = 0; if (!raf) clearCanvas(); kick(); } // цикл мог умереть при скрытом канвасе — не показывать старый кадр
 }
 
 // ---- кадр: позиция/рысканье пересчитываются каждый кадр, синхронно с панорамой ----
@@ -425,5 +437,40 @@ function kick() {
     }
 }
 
-window.sanySoldiers3D = { init, available, syncGroups, setPose, setPos, setVisible };
+// Один рендер пустой сцены: alpha:true + автоочистка делают канвас полностью
+// прозрачным — вместо застывшего кадра в буфере. Легален и при visible=false
+// (это только CSS-opacity), страж на renderer нужен до init/после teardown.
+function clearCanvas() {
+    if (renderer && scene && camera) renderer.render(scene, camera);
+}
+
+// ---- picking: контейнерные пиксели -> группка фигурок ----
+
+let picker = null;
+
+// Raycaster по ортокамере (NDC из container-пикселей); подъём по parent до корня
+// группы (G.userData.sanyKey). Группки без бюджета фигур (dropped) не берутся —
+// за них на карте стоит только бейдж «×N».
+function pickGroup(cx, cy) {
+    if (!ready || failed || !scene || !camera || !map) return null;
+    const el = map.getContainer();
+    const W = el.clientWidth || 1, H = el.clientHeight || 1;
+    if (!picker) picker = new THREE.Raycaster();
+    picker.setFromCamera(new THREE.Vector2((cx / W) * 2 - 1, -(cy / H) * 2 + 1), camera);
+    const hits = picker.intersectObjects(scene.children, true);
+    for (const h of hits) {
+        let o = h.object;
+        while (o) {
+            const k = o.userData && o.userData.sanyKey;
+            if (k) {
+                const e = groups.get(k);
+                return (e && !e.dropped && e.figs.length) ? { key: e.key, count: e.count } : null;
+            }
+            o = o.parent;
+        }
+    }
+    return null;
+}
+
+window.sanySoldiers3D = { init, available, syncGroups, setPose, setPos, setVisible, pickGroup };
 fireReady(); // interop может успеть зарегистрировать слушателя позже — он же дёргает init сам
