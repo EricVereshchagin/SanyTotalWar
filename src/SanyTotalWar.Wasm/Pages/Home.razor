@@ -36,6 +36,14 @@
             </button>
         </div>
 
+        @if (!ShellOpen)
+        {
+            <button type="button" class="shell-expand" title="Показать панель"
+                    @onclick="ToggleShell">
+                <span aria-hidden="true">⟨</span>
+            </button>
+        }
+
         @if (OpenPanel == "territories")
         {
             <div class="dossier-float panel stage-list">
@@ -144,7 +152,9 @@
         <BriefingModal/>
     </div>
 
-    <div class="shell">
+    <div class="shell @(ShellOpen ? "" : "collapsed")">
+        <button type="button" class="shell-collapse" title="Скрыть панель"
+                @onclick="ToggleShell">⟩</button>
         <TopBar World="Vm"/>
         <MobileDock World="Vm"/>
     </div>
@@ -202,6 +212,21 @@
     private void CloseList()
     {
         OpenPanel = null;
+    }
+
+    private bool ShellOpen = true;
+
+    private async Task ToggleShell()
+    {
+        ShellOpen = !ShellOpen;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            await Js.InvokeVoidAsync("sanyMap.invalidateSize");
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 
     private async Task SelectTerritoryFromList(Guid id)
