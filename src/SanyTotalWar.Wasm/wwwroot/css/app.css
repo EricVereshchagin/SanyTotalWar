@@ -1410,6 +1410,7 @@ html, body {
 }
 
 .shell {
+    position: relative;
     flex: none;
     width: min(420px, 42vw);
     min-width: 0;
@@ -1468,6 +1469,49 @@ html, body {
 }
 
 .shell .dock.collapsed { flex: none; }
+
+.shell.collapsed { display: none; }
+
+.shell-collapse {
+    position: absolute;
+    top: 20px;
+    right: 20px;
+    z-index: 10000;
+    width: 28px;
+    height: 28px;
+    border-radius: 99px;
+    border: 1px solid var(--line);
+    background: rgba(15, 20, 17, 0.9);
+    color: var(--phos);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.shell-collapse:active { transform: scale(.94); }
+
+.shell-expand {
+    position: absolute;
+    z-index: 700;
+    top: 16px;
+    right: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 10px 14px;
+    border: 1px solid rgba(198, 242, 78, 0.35);
+    border-radius: 12px;
+    background: rgba(15, 20, 17, 0.94);
+    color: #c6f24e;
+    font-size: 17px;
+    cursor: pointer;
+    backdrop-filter: blur(12px);
+}
+
+.shell-expand:active { transform: scale(.97); }
+
 .stage-bottom-actions {
     position: absolute;
     z-index: 700;

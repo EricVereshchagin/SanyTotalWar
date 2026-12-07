@@ -1525,6 +1525,13 @@
             requestAnimationFrame(fit);
         },
 
+        invalidateSize: function () {
+            if (!map) return;
+            const fit = function () { if (map) map.invalidateSize(); };
+            fit();
+            requestAnimationFrame(fit);
+        },
+
         // включение/выключение режима марша (FAB)
         setMarchMode: function (on) {
             marchMode = on;
